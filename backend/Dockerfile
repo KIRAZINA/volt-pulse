@@ -21,7 +21,8 @@ COPY alembic.ini ./
 COPY scripts ./scripts
 COPY docker-entrypoint.sh ./docker-entrypoint.sh
 
-RUN uv sync --frozen --no-dev \
+RUN python -c "from pathlib import Path; path = Path('/app/docker-entrypoint.sh'); path.write_bytes(path.read_bytes().replace(b'\r\n', b'\n'))" \
+    && uv sync --frozen --no-dev \
     && chmod +x /app/docker-entrypoint.sh \
     && groupadd --system voltpulse \
     && useradd --system --gid voltpulse --create-home voltpulse \
