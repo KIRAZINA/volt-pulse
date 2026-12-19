@@ -1,0 +1,798 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { AlertTriangle, CheckCircle2, Loader2, RefreshCw, X } from 'lucide-react'
+
+import {
+  calibrateDeviceSoc,
+  createDevice,
+  deleteDevice,
+  downloadTelemetryCsv,
+  getBatteryProfile,
+  getDeviceEvents,
+  getErrorMessage,
+  getHealth,
+  getLatestTelemetry,
+  getTelemetryHistory,
+  isApiError,
+  listDevices,
+  pollDevice,
+  recalculateDeviceTelemetry,
+  updateBatteryProfile,
+} from './api/client'
+import type {
+  BatteryProfileResponse,
+  BatteryProfileUpdate,
+  Device,
+  DeviceCreate,
+  DeviceEvent,
+  LatestTelemetryResponse,
+  TelemetryRangeKey,
+  TelemetryRecalculationResponse,
+  TelemetrySample,
+} from './api/types'
+import { AddDeviceModal } from './components/AddDeviceModal'
+import { NoTelemetryEmptyState, OnboardingEmptyState } from './components/EmptyStates'
+import { EventsPanel } from './components/EventsPanel'
+import { Header } from './components/Header'
+import type { HealthState } from './components/Header'
+import { KpiGrid } from './components/KpiGrid'
+import { ProfileDrawer } from './components/ProfileDrawer'
+import { ProfileSummary } from './components/ProfileSummary'
+import { TELEMETRY_RANGES, TelemetryCharts } from './components/TelemetryCharts'
+
+const EVENTS_LIMIT = 50
+const DEFAULT_RANGE: TelemetryRangeKey = '24h'
+
+function rangeOption(range: TelemetryRangeKey) {
+  return TELEMETRY_RANGES.find((option) => option.key === range) ?? TELEMETRY_RANGES[2]
+}
+
+function rangeFromTs(range: TelemetryRangeKey): string {
+  const option = rangeOption(range)
+  return new Date(Date.now() - option.hours * 3600 * 1000).toISOString()
+}
+const AUTO_REFRESH_MS = 15_000
+const SELECTED_DEVICE_KEY = 'volt-pulse.selected-device'
+
+function readStoredDeviceId(): string | null {
+  try {
+    return window.localStorage.getItem(SELECTED_DEVICE_KEY)
+  } catch {
+    return null
+  }
+}
+
+function storeDeviceId(deviceId: string | null): void {
+  try {
+    if (deviceId) {
+      window.localStorage.setItem(SELECTED_DEVICE_KEY, deviceId)
+    } else {
+      window.localStorage.removeItem(SELECTED_DEVICE_KEY)
+    }
+  } catch {
+    // Storage can be unavailable in private browsing modes; selection still works in memory.
+  }
+}
+
+function makeMockExternalId(): string {
+  const randomPart =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().slice(0, 8)
+      : Math.random().toString(36).slice(2, 10)
+  return `mock-${Date.now().toString(36)}-${randomPart}`
+}
+
+interface LoadOptions {
+  silent?: boolean
+}
+
+export default function App() {
+  const [health, setHealth] = useState<HealthState>('checking')
+
+  const [devices, setDevices] = useState<Device[]>([])
+  const [devicesLoading, setDevicesLoading] = useState(true)
+  const [devicesError, setDevicesError] = useState<string | null>(null)
+  const [selectedId, setSelectedId] = useState<string | null>(() => readStoredDeviceId())
+
+  const [latest, setLatest] = useState<LatestTelemetryResponse | null>(null)
+  const [history, setHistory] = useState<TelemetrySample[]>([])
+  const [events, setEvents] = useState<DeviceEvent[]>([])
+  const [noTelemetry, setNoTelemetry] = useState(false)
+  const [dataLoading, setDataLoading] = useState(false)
+  const [latestError, setLatestError] = useState<string | null>(null)
+  const [historyError, setHistoryError] = useState<string | null>(null)
+  const [eventsError, setEventsError] = useState<string | null>(null)
+
+  const [profile, setProfile] = useState<BatteryProfileResponse | null>(null)
+  const [profileLoading, setProfileLoading] = useState(false)
+  const [profileError, setProfileError] = useState<string | null>(null)
+  const [profileOpen, setProfileOpen] = useState(false)
+
+  const [polling, setPolling] = useState(false)
+  const [pollError, setPollError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+  const [bannerError, setBannerError] = useState<string | null>(null)
+
+  const [addOpen, setAddOpen] = useState(false)
+  const [addingMock, setAddingMock] = useState(false)
+  const [onboardingError, setOnboardingError] = useState<string | null>(null)
+
+  const [deleteConfirm, setDeleteConfirm] = useState(false)
+  const [deleting, setDeleting] = useState(false)
+
+  const [autoRefresh, setAutoRefresh] = useState(false)
+  const [refreshing, setRefreshing] = useState(false)
+
+  const [range, setRange] = useState<TelemetryRangeKey>(DEFAULT_RANGE)
+  const [exporting, setExporting] = useState(false)
+  const [exportError, setExportError] = useState<string | null>(null)
+
+  const rangeRef = useRef<TelemetryRangeKey>(range)
+  const selectedIdRef = useRef<string | null>(selectedId)
+  const dataTokenRef = useRef(0)
+  const refreshingRef = useRef(false)
+  // Notices raised while switching selection (device created, device deleted) are
+  // applied by the selection-change effect after it clears the previous device's state.
+  const pendingNoticeRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    selectedIdRef.current = selectedId
+    storeDeviceId(selectedId)
+  }, [selectedId])
+
+  useEffect(() => {
+    rangeRef.current = range
+  }, [range])
+
+  useEffect(() => {
+    if (!notice) {
+      return
+    }
+    const timer = window.setTimeout(() => setNotice(null), 6000)
+    return () => window.clearTimeout(timer)
+  }, [notice])
+
+  const checkHealth = useCallback(async () => {
+    try {
+      const result = await getHealth()
+      setHealth(result.status === 'ok' && result.database === 'ok' ? 'ok' : 'error')
+    } catch {
+      setHealth('error')
+    }
+  }, [])
+
+  const loadProfile = useCallback(async (deviceId: string) => {
+    setProfileLoading(true)
+    setProfileError(null)
+    try {
+      const value = await getBatteryProfile(deviceId)
+      if (selectedIdRef.current === deviceId) {
+        setProfile(value)
+      }
+    } catch (error) {
+      if (selectedIdRef.current === deviceId) {
+        setProfileError(getErrorMessage(error))
+      }
+    } finally {
+      if (selectedIdRef.current === deviceId) {
+        setProfileLoading(false)
+      }
+    }
+  }, [])
+
+  const loadDeviceData = useCallback(
+    async (deviceId: string, options: LoadOptions = {}) => {
+      const silent = options.silent === true
+      const token = dataTokenRef.current + 1
+      dataTokenRef.current = token
+      if (!silent) {
+        setDataLoading(true)
+        setPollError(null)
+      }
+
+      const [latestResult, historyResult, eventsResult, profileResult] =
+        await Promise.allSettled([
+          getLatestTelemetry(deviceId),
+          getTelemetryHistory(deviceId, {
+            fromTs: rangeFromTs(rangeRef.current),
+            limit: rangeOption(rangeRef.current).limit,
+          }),
+          getDeviceEvents(deviceId, EVENTS_LIMIT),
+          getBatteryProfile(deviceId),
+        ])
+
+      if (dataTokenRef.current !== token) {
+        return
+      }
+
+      if (latestResult.status === 'fulfilled') {
+        setLatest(latestResult.value)
+        setNoTelemetry(false)
+        setLatestError(null)
+      } else {
+        const reason: unknown = latestResult.reason
+        if (isApiError(reason) && reason.status === 404) {
+          setLatest(null)
+          setNoTelemetry(true)
+          setLatestError(null)
+        } else if (!silent) {
+          setNoTelemetry(false)
+          setLatestError(getErrorMessage(reason))
+        }
+      }
+
+      if (historyResult.status === 'fulfilled') {
+        setHistory(historyResult.value)
+        setHistoryError(null)
+      } else if (!silent) {
+        setHistoryError(getErrorMessage(historyResult.reason))
+      }
+
+      if (eventsResult.status === 'fulfilled') {
+        setEvents(eventsResult.value)
+        setEventsError(null)
+      } else if (!silent) {
+        setEventsError(getErrorMessage(eventsResult.reason))
+      }
+
+      if (profileResult.status === 'fulfilled') {
+        setProfile(profileResult.value)
+        setProfileError(null)
+      } else if (!silent) {
+        setProfileError(getErrorMessage(profileResult.reason))
+      }
+
+      // Whichever request is still current owns the loading flag — including a
+      // silent refresh that superseded an in-flight initial load (e.g. Poll Now).
+      if (dataTokenRef.current === token) {
+        setDataLoading(false)
+      }
+    },
+    [],
+  )
+
+  const loadDevices = useCallback(async () => {
+    setDevicesLoading(true)
+    setDevicesError(null)
+    try {
+      const list = await listDevices()
+      setDevices(list)
+      setOnboardingError(null)
+      setSelectedId((current) => {
+        if (current && list.some((device) => device.id === current)) {
+          return current
+        }
+        return list[0]?.id ?? null
+      })
+    } catch (error) {
+      setDevicesError(getErrorMessage(error))
+    } finally {
+      setDevicesLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void checkHealth()
+    void loadDevices()
+  }, [checkHealth, loadDevices])
+
+  // Reset per-device state and fetch fresh data whenever the selected device changes.
+  useEffect(() => {
+    dataTokenRef.current += 1
+    setLatest(null)
+    setHistory([])
+    setEvents([])
+    setProfile(null)
+    setNoTelemetry(false)
+    setLatestError(null)
+    setHistoryError(null)
+    setEventsError(null)
+    setProfileError(null)
+    setProfileLoading(false)
+    setPollError(null)
+    setNotice(pendingNoticeRef.current)
+    pendingNoticeRef.current = null
+    setBannerError(null)
+    setDeleteConfirm(false)
+    setProfileOpen(false)
+
+    if (!selectedId) {
+      setDataLoading(false)
+      return
+    }
+    void loadDeviceData(selectedId)
+  }, [selectedId, loadDeviceData])
+
+  useEffect(() => {
+    if (!autoRefresh) {
+      return
+    }
+    let cancelled = false
+
+    const tick = async () => {
+      if (refreshingRef.current) {
+        return
+      }
+      refreshingRef.current = true
+      setRefreshing(true)
+      try {
+        void checkHealth()
+        const deviceId = selectedIdRef.current
+        if (deviceId) {
+          await loadDeviceData(deviceId, { silent: true })
+        }
+      } finally {
+        refreshingRef.current = false
+        if (!cancelled) {
+          setRefreshing(false)
+        }
+      }
+    }
+
+    void tick()
+    const timer = window.setInterval(() => {
+      void tick()
+    }, AUTO_REFRESH_MS)
+
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+      setRefreshing(false)
+    }
+  }, [autoRefresh, checkHealth, loadDeviceData])
+
+  const handleCreateDevice = useCallback(async (payload: DeviceCreate): Promise<Device> => {
+    const created = await createDevice(payload)
+    setDevices((current) => [...current, created])
+    setOnboardingError(null)
+    setBannerError(null)
+    pendingNoticeRef.current = `Device "${created.name}" registered. Run a poll to fetch its first telemetry sample.`
+    setSelectedId(created.id)
+    return created
+  }, [])
+
+  const handleAddMock = useCallback(async () => {
+    if (addingMock) {
+      return
+    }
+    setAddingMock(true)
+    setOnboardingError(null)
+    try {
+      await handleCreateDevice({
+        provider: 'mock',
+        external_device_id: makeMockExternalId(),
+        name: `Mock Inverter ${devices.length + 1}`,
+      })
+    } catch (error) {
+      setOnboardingError(getErrorMessage(error))
+    } finally {
+      setAddingMock(false)
+    }
+  }, [addingMock, devices.length, handleCreateDevice])
+
+  const handlePoll = useCallback(async () => {
+    const deviceId = selectedIdRef.current
+    if (!deviceId || polling) {
+      return
+    }
+    setPolling(true)
+    setPollError(null)
+    setBannerError(null)
+    setNotice(null)
+    try {
+      const result = await pollDevice(deviceId)
+      if (selectedIdRef.current === deviceId) {
+        setLatest({ sample: result.sample, runtime_hours: result.runtime_hours })
+        setNoTelemetry(false)
+        setLatestError(null)
+        const newEvents = result.events.length
+        setNotice(
+          newEvents > 0
+            ? `Poll complete · ${newEvents} new event${newEvents === 1 ? '' : 's'} recorded.`
+            : 'Poll complete · telemetry snapshot stored.',
+        )
+        await loadDeviceData(deviceId, { silent: true })
+      }
+    } catch (error) {
+      if (selectedIdRef.current === deviceId) {
+        setPollError(getErrorMessage(error))
+      }
+    } finally {
+      setPolling(false)
+      void checkHealth()
+    }
+  }, [polling, checkHealth, loadDeviceData])
+
+  const handleRequestDelete = useCallback(() => {
+    setDeleteConfirm(true)
+    setBannerError(null)
+  }, [])
+
+  const handleCancelDelete = useCallback(() => {
+    setDeleteConfirm(false)
+  }, [])
+
+  const handleConfirmDelete = useCallback(async () => {
+    const deviceId = selectedIdRef.current
+    if (!deviceId || deleting) {
+      return
+    }
+    setDeleting(true)
+    setBannerError(null)
+    try {
+      await deleteDevice(deviceId)
+      const remaining = devices.filter((device) => device.id !== deviceId)
+      setDevices(remaining)
+      setDeleteConfirm(false)
+      setProfileOpen(false)
+      pendingNoticeRef.current = 'Device deleted along with its telemetry history and events.'
+      setSelectedId((current) => (current === deviceId ? (remaining[0]?.id ?? null) : current))
+    } catch (error) {
+      setDeleteConfirm(false)
+      setBannerError(getErrorMessage(error))
+    } finally {
+      setDeleting(false)
+    }
+  }, [deleting, devices])
+
+  const handleOpenProfile = useCallback(() => {
+    const deviceId = selectedIdRef.current
+    if (!deviceId) {
+      return
+    }
+    setProfileOpen(true)
+    void loadProfile(deviceId)
+  }, [loadProfile])
+
+  const handleSaveProfile = useCallback(
+    async (payload: BatteryProfileUpdate): Promise<BatteryProfileResponse> => {
+      const deviceId = selectedIdRef.current
+      if (!deviceId) {
+        throw new Error('No device is selected.')
+      }
+      const updated = await updateBatteryProfile(deviceId, payload)
+      if (selectedIdRef.current === deviceId) {
+        setProfile(updated)
+        setProfileError(null)
+        await loadDeviceData(deviceId, { silent: true })
+      }
+      return updated
+    },
+    [loadDeviceData],
+  )
+
+  const handleCalibrateSoc = useCallback(
+    async (socPercent: number, note?: string): Promise<void> => {
+      const deviceId = selectedIdRef.current
+      if (!deviceId) {
+        throw new Error('No device is selected.')
+      }
+      const updated = await calibrateDeviceSoc(deviceId, socPercent, note)
+      if (selectedIdRef.current === deviceId) {
+        setLatest(updated)
+        setNoTelemetry(false)
+        setLatestError(null)
+        setBannerError(null)
+        setNotice(`State of charge calibrated to ${socPercent.toFixed(1)}%.`)
+        await loadDeviceData(deviceId, { silent: true })
+      }
+    },
+    [loadDeviceData],
+  )
+
+  const handleRecalculateTelemetry = useCallback(async (): Promise<TelemetryRecalculationResponse> => {
+    const deviceId = selectedIdRef.current
+    if (!deviceId) {
+      throw new Error('No device is selected.')
+    }
+    const result = await recalculateDeviceTelemetry(deviceId)
+    if (selectedIdRef.current === deviceId) {
+      await loadDeviceData(deviceId, { silent: true })
+      if (result.updated_count > 0) {
+        const noun = result.updated_count === 1 ? 'sample' : 'samples'
+        setBannerError(null)
+        setNotice(
+          `Recalculated ${result.updated_count} telemetry ${noun} using the current battery profile.`,
+        )
+      }
+    }
+    return result
+  }, [loadDeviceData])
+
+  const handleRangeChange = useCallback(
+    (next: TelemetryRangeKey) => {
+      rangeRef.current = next
+      setRange(next)
+      setExportError(null)
+      const deviceId = selectedIdRef.current
+      if (deviceId) {
+        void loadDeviceData(deviceId, { silent: true })
+      }
+    },
+    [loadDeviceData],
+  )
+
+  const handleExportCsv = useCallback(async (): Promise<void> => {
+    const deviceId = selectedIdRef.current
+    if (!deviceId) {
+      setExportError('No device is selected.')
+      return
+    }
+    setExporting(true)
+    setExportError(null)
+    try {
+      const activeRange = rangeRef.current
+      await downloadTelemetryCsv(deviceId, {
+        fromTs: rangeFromTs(activeRange),
+        limit: rangeOption(activeRange).limit,
+      })
+    } catch (error) {
+      setExportError(getErrorMessage(error))
+    } finally {
+      setExporting(false)
+    }
+  }, [])
+
+  const handleRetryProfile = useCallback(() => {
+    const deviceId = selectedIdRef.current
+    if (deviceId) {
+      void loadProfile(deviceId)
+    }
+  }, [loadProfile])
+
+  const handleRetryDeviceData = useCallback(() => {
+    const deviceId = selectedIdRef.current
+    if (deviceId) {
+      void loadDeviceData(deviceId)
+    }
+  }, [loadDeviceData])
+
+  const closeAddDevice = useCallback(() => setAddOpen(false), [])
+  const closeProfile = useCallback(() => setProfileOpen(false), [])
+
+  const selectedDevice = devices.find((device) => device.id === selectedId) ?? null
+
+  const renderContent = () => {
+    if (devicesLoading && devices.length === 0) {
+      return (
+        <section className="loading-card" role="status" aria-live="polite">
+          <Loader2 size={22} className="spin" aria-hidden="true" />
+          <div>
+            <strong>Connecting to Volt Pulse…</strong>
+            <p>Checking backend health and loading registered devices.</p>
+          </div>
+        </section>
+      )
+    }
+
+    if (devicesError && devices.length === 0) {
+      return (
+        <section className="empty-card error-card" role="alert">
+          <span className="error-card-icon" aria-hidden="true">
+            <AlertTriangle size={26} />
+          </span>
+          <p className="eyebrow">Connection problem</p>
+          <h2 className="empty-title">Unable to load devices</h2>
+          <p className="empty-copy">{devicesError}</p>
+          <div className="empty-actions">
+            <button
+              type="button"
+              className="btn btn-primary btn-lg"
+              onClick={() => {
+                void checkHealth()
+                void loadDevices()
+              }}
+            >
+              <RefreshCw size={17} aria-hidden="true" />
+              Retry connection
+            </button>
+          </div>
+        </section>
+      )
+    }
+
+    if (devices.length === 0) {
+      return (
+        <OnboardingEmptyState
+          onAddMock={() => void handleAddMock()}
+          adding={addingMock}
+          error={onboardingError}
+          onOpenAddDevice={() => setAddOpen(true)}
+        />
+      )
+    }
+
+    if (!selectedDevice) {
+      return (
+        <section className="empty-card">
+          <p className="eyebrow">No selection</p>
+          <h2 className="empty-title">Select a device to view telemetry</h2>
+          <p className="empty-copy">Choose a registered inverter from the device switcher above.</p>
+        </section>
+      )
+    }
+
+    if (dataLoading && !latest && !noTelemetry && !latestError) {
+      return (
+        <section className="loading-card" role="status" aria-live="polite">
+          <Loader2 size={22} className="spin" aria-hidden="true" />
+          <div>
+            <strong>Loading telemetry for {selectedDevice.name}…</strong>
+            <p>Fetching latest sample, history, events, and battery profile.</p>
+          </div>
+        </section>
+      )
+    }
+
+    if (noTelemetry) {
+      return (
+        <NoTelemetryEmptyState
+          deviceName={selectedDevice.name}
+          onPoll={() => void handlePoll()}
+          polling={polling}
+          error={pollError}
+        />
+      )
+    }
+
+    if (!latest) {
+      return (
+        <section className="empty-card error-card" role="alert">
+          <span className="error-card-icon" aria-hidden="true">
+            <AlertTriangle size={26} />
+          </span>
+          <p className="eyebrow">Telemetry unavailable</p>
+          <h2 className="empty-title">Could not load telemetry for {selectedDevice.name}</h2>
+          <p className="empty-copy">{latestError ?? 'An unexpected error occurred.'}</p>
+          <div className="empty-actions">
+            <button
+              type="button"
+              className="btn btn-primary btn-lg"
+              onClick={handleRetryDeviceData}
+            >
+              <RefreshCw size={17} aria-hidden="true" />
+              Retry
+            </button>
+          </div>
+        </section>
+      )
+    }
+
+    return (
+      <>
+        {latestError ? (
+          <div className="banner banner-error banner-inline" role="alert">
+            <AlertTriangle size={16} aria-hidden="true" />
+            <span>Could not refresh telemetry: {latestError}</span>
+            <button type="button" className="banner-action" onClick={handleRetryDeviceData}>
+              Retry
+            </button>
+          </div>
+        ) : null}
+
+        {pollError ? (
+          <div className="banner banner-error banner-inline" role="alert">
+            <AlertTriangle size={16} aria-hidden="true" />
+            <span>Poll failed: {pollError}</span>
+            <button
+              type="button"
+              className="icon-btn icon-btn-sm"
+              onClick={() => setPollError(null)}
+              aria-label="Dismiss poll error"
+            >
+              <X size={14} aria-hidden="true" />
+            </button>
+          </div>
+        ) : null}
+
+        <KpiGrid latest={latest} />
+
+        <TelemetryCharts
+          history={history}
+          historyError={historyError}
+          latest={latest.sample}
+          runtimeHours={latest.runtime_hours}
+          onRetry={handleRetryDeviceData}
+          range={range}
+          onRangeChange={handleRangeChange}
+          onExportCsv={handleExportCsv}
+          exporting={exporting}
+          exportError={exportError}
+        />
+
+        <section className="lower-grid" aria-label="Battery profile and events">
+          <ProfileSummary
+            profile={profile}
+            loading={profileLoading}
+            error={profileError}
+            currentSoc={latest.sample.calc_soc}
+            onRetry={handleRetryProfile}
+            onEdit={handleOpenProfile}
+            onCalibrate={handleCalibrateSoc}
+            onRecalculate={handleRecalculateTelemetry}
+          />
+          <EventsPanel events={events} error={eventsError} onRetry={handleRetryDeviceData} />
+        </section>
+      </>
+    )
+  }
+
+  return (
+    <div className="app-shell">
+      <Header
+        health={health}
+        devices={devices}
+        selectedDeviceId={selectedId}
+        onSelectDevice={setSelectedId}
+        onOpenAddDevice={() => setAddOpen(true)}
+        onPoll={() => void handlePoll()}
+        polling={polling}
+        autoRefresh={autoRefresh}
+        onToggleAutoRefresh={setAutoRefresh}
+        refreshing={refreshing}
+        onOpenProfile={handleOpenProfile}
+        onRequestDelete={handleRequestDelete}
+        deleteConfirm={deleteConfirm}
+        onCancelDelete={handleCancelDelete}
+        onConfirmDelete={() => void handleConfirmDelete()}
+        deleting={deleting}
+      />
+
+      <main className="page">
+        {notice ? (
+          <div className="banner banner-success" role="status">
+            <CheckCircle2 size={16} aria-hidden="true" />
+            <span>{notice}</span>
+            <button
+              type="button"
+              className="icon-btn icon-btn-sm"
+              onClick={() => setNotice(null)}
+              aria-label="Dismiss notification"
+            >
+              <X size={14} aria-hidden="true" />
+            </button>
+          </div>
+        ) : null}
+
+        {bannerError ? (
+          <div className="banner banner-error" role="alert">
+            <AlertTriangle size={16} aria-hidden="true" />
+            <span>{bannerError}</span>
+            <button
+              type="button"
+              className="icon-btn icon-btn-sm"
+              onClick={() => setBannerError(null)}
+              aria-label="Dismiss error"
+            >
+              <X size={14} aria-hidden="true" />
+            </button>
+          </div>
+        ) : null}
+
+        {renderContent()}
+      </main>
+
+      <footer className="page-footer">
+        <span>Volt Pulse · universal inverter monitoring</span>
+        <span>
+          Data from <code>/api/v1</code>
+        </span>
+      </footer>
+
+      {addOpen ? (
+        <AddDeviceModal onClose={closeAddDevice} onCreate={handleCreateDevice} />
+      ) : null}
+
+      {profileOpen && selectedDevice ? (
+        <ProfileDrawer
+          device={selectedDevice}
+          profile={profile}
+          loading={profileLoading}
+          error={profileError}
+          onRetry={handleRetryProfile}
+          onClose={closeProfile}
+          onSave={handleSaveProfile}
+        />
+      ) : null}
+    </div>
+  )
+}

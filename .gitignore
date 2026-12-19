@@ -1,0 +1,36 @@
+# Environment and secrets
+.env
+.env.*
+!.env.example
+PROJECT_ARCHITECTURE.md
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Frontend
+node_modules/
+dist/
+*.tsbuildinfo
+.vite/
+
+# Logs and temp files
+*.log
+*.tmp
+*.bak
+
+# Tooling and editors
+.perch/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
