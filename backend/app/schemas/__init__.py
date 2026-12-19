@@ -3,6 +3,11 @@
 from __future__ import annotations
 
 from app.schemas.devices import DeviceCreate, DeviceRead, DeviceUpdate
+from app.schemas.diagnostics import (
+    BatteryHealthSummaryRead,
+    DiagnosticsReportRead,
+    SoCComparisonRead,
+)
 from app.schemas.profiles import (
     BatteryProfileRead,
     BatteryProfileUpdate,
@@ -18,15 +23,18 @@ from app.schemas.telemetry import (
 )
 
 __all__ = [
+    "BatteryHealthSummaryRead",
     "BatteryProfileRead",
     "BatteryProfileUpdate",
     "DeviceCreate",
     "DeviceEventRead",
     "DeviceRead",
     "DeviceUpdate",
+    "DiagnosticsReportRead",
     "PollResponse",
     "ResolvedBatteryProfileRead",
     "SoCCalibrationRequest",
+    "SoCComparisonRead",
     "TelemetryLatestResponse",
     "TelemetryRecalculationResponse",
     "TelemetrySampleRead",

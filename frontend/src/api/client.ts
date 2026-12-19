@@ -5,6 +5,7 @@ import type {
   DeviceCreate,
   DeviceEvent,
   DeviceUpdate,
+  DiagnosticsReport,
   HealthResponse,
   LatestTelemetryResponse,
   PollResponse,
@@ -200,6 +201,23 @@ export function updateBatteryProfile(
 export function getLatestTelemetry(deviceId: string): Promise<LatestTelemetryResponse> {
   return request<LatestTelemetryResponse>(
     `/devices/${encodeURIComponent(deviceId)}/telemetry/latest`,
+  )
+}
+
+export function getDeviceDiagnostics(
+  deviceId: string,
+  options: { days?: number; limit?: number } = {},
+): Promise<DiagnosticsReport> {
+  const query = new URLSearchParams()
+  if (options.days !== undefined) {
+    query.set('days', String(options.days))
+  }
+  if (options.limit !== undefined) {
+    query.set('limit', String(options.limit))
+  }
+  const suffix = query.toString()
+  return request<DiagnosticsReport>(
+    `/devices/${encodeURIComponent(deviceId)}/diagnostics${suffix ? `?${suffix}` : ''}`,
   )
 }
 

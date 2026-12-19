@@ -2345,3 +2345,143 @@ code {
     transition-duration: 0.001ms !important;
   }
 }
+
+.diagnostics-panel {
+  margin-top: 16px;
+  overflow: hidden;
+}
+
+.diagnostics-icon {
+  color: var(--teal);
+}
+
+.diagnostics-head-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.diagnostics-head-meta > svg {
+  color: var(--accent);
+}
+
+.diagnostics-confidence {
+  padding: 4px 9px;
+  border: 1px solid;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.confidence-high {
+  color: #a7f3d0;
+  background: rgba(52, 211, 153, 0.12);
+  border-color: rgba(52, 211, 153, 0.35);
+}
+
+.confidence-medium {
+  color: #fde68a;
+  background: rgba(251, 191, 36, 0.12);
+  border-color: rgba(251, 191, 36, 0.35);
+}
+
+.confidence-low {
+  color: #fca5a5;
+  background: rgba(248, 113, 113, 0.12);
+  border-color: rgba(248, 113, 113, 0.35);
+}
+
+.diagnostics-panel > .inline-alert {
+  margin: 0 20px 14px;
+}
+
+.diagnostics-section {
+  padding: 14px 20px 16px;
+  border-top: 1px solid var(--border);
+}
+
+.diagnostics-section-heading {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.diagnostics-section-heading h3,
+.diagnostics-section-title {
+  margin: 0;
+  color: var(--text-soft);
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+
+.diagnostics-section-heading > span {
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.diagnostics-soc-grid,
+.diagnostics-health-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.diagnostics-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  padding: 11px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: rgba(10, 20, 36, 0.55);
+}
+
+.diagnostics-metric-label,
+.diagnostics-metric-detail,
+.diagnostics-meta,
+.diagnostics-note {
+  color: var(--muted);
+  font-size: 0.72rem;
+  line-height: 1.45;
+}
+
+.diagnostics-metric-label {
+  min-height: 1.1em;
+}
+
+.diagnostics-metric-value {
+  color: var(--text);
+  font-size: 1rem;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.diagnostics-metric-detail {
+  font-size: 0.66rem;
+}
+
+.diagnostics-meta,
+.diagnostics-note {
+  margin: 10px 0 0;
+}
+
+@media (max-width: 860px) {
+  .diagnostics-soc-grid,
+  .diagnostics-health-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .diagnostics-soc-grid,
+  .diagnostics-health-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

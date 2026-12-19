@@ -38,6 +38,7 @@ volt-pulse/
 │   │   │   └── models.py       # Device, BatteryProfile, TelemetrySample, DeviceEvent
 │   │   ├── domain/
 │   │   │   ├── __init__.py
+│   │   │   ├── diagnostics.py # Derived multi-SoC confidence and battery health
 │   │   │   ├── soc_engine.py   # Pure-Python hybrid SoC engine
 │   │   │   └── telemetry.py    # Canonical Pydantic models and enums
 │   │   ├── providers/
@@ -49,6 +50,7 @@ volt-pulse/
 │   │   ├── schemas/            # Pydantic v2 request/response models
 │   │   │   ├── __init__.py
 │   │   │   ├── devices.py
+│   │   │   ├── diagnostics.py
 │   │   │   ├── profiles.py
 │   │   │   └── telemetry.py
 │   │   ├── services/
@@ -74,6 +76,7 @@ volt-pulse/
 │       ├── test_mock_provider.py
 │       ├── test_models.py
 │       ├── test_soc_engine.py
+│       ├── test_diagnostics.py
 │       ├── test_telemetry_service.py
 │       ├── test_poller.py
 │       ├── test_api_v1.py
@@ -107,7 +110,8 @@ volt-pulse/
             ├── TelemetryCharts.tsx # Recharts SoC comparison + battery power charts
             ├── ProfileSummary.tsx  # Resolved battery profile panel
             ├── ProfileDrawer.tsx   # Override editor with validation + resolved defaults
-            └── EventsPanel.tsx     # Transition log with severity badges
+            ├── EventsPanel.tsx     # Transition log with severity badges
+            └── DiagnosticsPanel.tsx # Multi-method SoC confidence and battery health
 ```
 
 ## Prerequisites
@@ -362,11 +366,13 @@ curl -X POST http://127.0.0.1:8000/api/v1/devices \
 | `GET` | `/devices/{device_id}/telemetry/export` | CSV export, oldest sample first; query `from_ts`, `to_ts`, `limit` (default `5000`, max `10000`) |
 | `POST` | `/devices/{device_id}/soc/calibrate` | Anchor the latest sample at a manual SoC (`0..100`) and emit `soc_calibrated` |
 | `POST` | `/devices/{device_id}/telemetry/recalculate` | Replay stored samples with the current profile, preserving `manual_calibration` anchors |
+| `GET` | `/devices/{device_id}/diagnostics` | Derived multi-SoC confidence and battery-health metrics; query `days` (default `30`, range `1..365`) and `limit` (default `5000`, range `10..20000`) |
 | `GET` | `/devices/{device_id}/events` | Device events, newest first; query `limit` (default `50`, max `500`) |
 | `POST` | `/notifications/test` | Send a test Telegram notification; `400` if unconfigured, `502` on provider failure |
 
 - `GET /telemetry/latest` returns `404` when the device does not exist **or** when the device exists but has no telemetry samples yet (detail: `No telemetry samples found for device <id>.`). Call `POST /poll` first to create a sample.
 - `from_ts` and `to_ts` must include a timezone offset (for example `2025-03-01T12:00:00Z`); naive timestamps return `422`.
+- `GET /devices/{device_id}/diagnostics` is read-only and derives results from stored telemetry and the resolved battery profile; it does not add or modify database state. Confidence compares available Coulomb, watt-hour, IR-compensated OCV, and inverter SoC estimates: `high` requires at least two methods, spread `<=8%`, and calibration within 48 hours; `medium` applies for spread `<=15%` or calibration within seven days; `low` indicates spread `>15%`, no calibration in the selected window, or fewer than two samples. SoH is reported only when a continuous discharge covers at least 25 percentage points of SoC; otherwise it is `null` with `insufficient_discharge_data`. Cycle, resistance, and capacity estimates describe the combined bank and cannot diagnose individual cells without per-cell BMS data.
 - `GET /telemetry/export` returns `text/csv; charset=utf-8` with `Content-Disposition: attachment; filename="volt-pulse-{external_id}-{range_tag}.csv"`. Rows are ordered ascending by timestamp for spreadsheet/chart import. Columns: `timestamp`, `is_online`, `mode`, `battery_voltage`, `battery_current`, `battery_power`, `raw_soc`, `calc_soc`, `soc_method`, `grid_voltage`, `grid_frequency`, `load_watts`, `load_percent`, `pv_voltage`, `pv_watts`, `temperature`. The `range_tag` is derived from the `from_ts`/`to_ts` span (`1h`, `6h`, `24h`, `7d`, `custom`, or `all` when `from_ts` is omitted). Returns `404` for an unknown device.
 - `POST /poll` returns `502` if the registered provider fails to authenticate or fetch telemetry; persistence errors propagate as server errors and the request transaction rolls back.
 - Event types emitted by the ingestion service when compared with the previous sample:

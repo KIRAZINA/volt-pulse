@@ -30,6 +30,7 @@ import type {
   TelemetrySample,
 } from './api/types'
 import { AddDeviceModal } from './components/AddDeviceModal'
+import { DiagnosticsPanel } from './components/DiagnosticsPanel'
 import { NoTelemetryEmptyState, OnboardingEmptyState } from './components/EmptyStates'
 import { EventsPanel } from './components/EventsPanel'
 import { Header } from './components/Header'
@@ -101,6 +102,7 @@ export default function App() {
   const [latestError, setLatestError] = useState<string | null>(null)
   const [historyError, setHistoryError] = useState<string | null>(null)
   const [eventsError, setEventsError] = useState<string | null>(null)
+  const [diagnosticsRefreshToken, setDiagnosticsRefreshToken] = useState(0)
 
   const [profile, setProfile] = useState<BatteryProfileResponse | null>(null)
   const [profileLoading, setProfileLoading] = useState(false)
@@ -184,6 +186,7 @@ export default function App() {
       const silent = options.silent === true
       const token = dataTokenRef.current + 1
       dataTokenRef.current = token
+      setDiagnosticsRefreshToken((value) => value + 1)
       if (!silent) {
         setDataLoading(true)
         setPollError(null)
@@ -712,6 +715,12 @@ export default function App() {
           />
           <EventsPanel events={events} error={eventsError} onRetry={handleRetryDeviceData} />
         </section>
+        {selectedId ? (
+          <DiagnosticsPanel
+            deviceId={selectedId}
+            refreshToken={diagnosticsRefreshToken}
+          />
+        ) : null}
       </>
     )
   }

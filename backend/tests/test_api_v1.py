@@ -1092,3 +1092,81 @@ async def test_telemetry_export_missing_device_and_bad_timestamps(
         params={"from_ts": "2025-03-01T12:00:00"},
     )
     assert naive_response.status_code == 422
+
+
+async def test_device_diagnostics_returns_404_for_unknown_device(
+    client: AsyncClient,
+    fake_db: FakeDatabase,
+) -> None:
+    missing_id = "00000000-0000-0000-0000-000000000999"
+
+    response = await client.get(f"/api/v1/devices/{missing_id}/diagnostics")
+
+    assert response.status_code == 404
+
+
+async def test_device_diagnostics_returns_empty_report_without_samples(
+    client: AsyncClient,
+    fake_db: FakeDatabase,
+) -> None:
+    device = await _create_device(client, external_device_id="diagnostics-empty")
+
+    response = await client.get(f"/api/v1/devices/{device['id']}/diagnostics")
+    body = response.json()
+
+    assert response.status_code == 200
+    assert body["device_id"] == device["id"]
+    assert body["sample_count"] == 0
+    assert body["window_start"] is None
+    assert body["window_end"] is None
+    assert body["soc_comparison"]["confidence"] == "low"
+    assert body["health"]["soh_status"] == "insufficient_discharge_data"
+
+
+async def test_device_diagnostics_returns_schema_for_multiple_samples(
+    client: AsyncClient,
+    fake_db: FakeDatabase,
+) -> None:
+    device = await _create_device(client, external_device_id="diagnostics-history")
+    device_id = UUID(str(device["id"]))
+    now = datetime.now(UTC)
+    _seed_sample(
+        fake_db,
+        sample_id=1,
+        device_id=device_id,
+        timestamp=now - timedelta(minutes=2),
+        voltage=13.2,
+        current=-4.0,
+        calc_soc=70.0,
+        soc_method="manual_calibration",
+    )
+    _seed_sample(
+        fake_db,
+        sample_id=2,
+        device_id=device_id,
+        timestamp=now - timedelta(minutes=1),
+        voltage=13.1,
+        current=-4.0,
+        calc_soc=69.9,
+        soc_method="coulomb",
+    )
+
+    response = await client.get(f"/api/v1/devices/{device_id}/diagnostics")
+    body = response.json()
+
+    assert response.status_code == 200
+    assert body["sample_count"] == 2
+    assert body["window_start"] is not None
+    assert body["window_end"] is not None
+    assert set(body["soc_comparison"]) == {
+        "coulomb_soc",
+        "energy_wh_soc",
+        "ocv_compensated_soc",
+        "raw_inverter_soc",
+        "spread_percent",
+        "confidence",
+        "hours_since_calibration",
+    }
+    assert body["soc_comparison"]["coulomb_soc"] == pytest.approx(69.9)
+    assert body["health"]["soh_percent"] is None
+    assert body["health"]["soh_status"] == "insufficient_discharge_data"

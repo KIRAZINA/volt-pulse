@@ -136,6 +136,39 @@ export interface TelemetryRecalculationResponse {
   latest_soc_method: SoCMethod | null
 }
 
+export type SoCConfidence = 'high' | 'medium' | 'low'
+
+export interface SoCComparison {
+  coulomb_soc: number | null
+  energy_wh_soc: number | null
+  ocv_compensated_soc: number | null
+  raw_inverter_soc: number | null
+  spread_percent: number | null
+  confidence: SoCConfidence
+  hours_since_calibration: number | null
+}
+
+export interface BatteryHealthSummary {
+  total_discharged_ah: number
+  total_charged_ah: number
+  efc_cycles: number
+  estimated_ir_ohms: number | null
+  ir_sample_count: number
+  configured_ir_ohms: number
+  soh_percent: number | null
+  soh_status: 'estimated' | 'insufficient_discharge_data'
+  note: string
+}
+
+export interface DiagnosticsReport {
+  device_id: string
+  sample_count: number
+  window_start: string | null
+  window_end: string | null
+  soc_comparison: SoCComparison
+  health: BatteryHealthSummary
+}
+
 export interface TestNotificationResponse {
   sent: boolean
   channel: string

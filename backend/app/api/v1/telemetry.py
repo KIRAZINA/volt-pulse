@@ -5,7 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated
 from uuid import UUID
 
@@ -22,6 +22,8 @@ from app.api.v1.deps import (
     load_latest_sample,
 )
 from app.db.models import DeviceEvent, TelemetrySample
+from app.domain.diagnostics import DiagnosticsEngine, DiagnosticsSample
+from app.schemas.diagnostics import DiagnosticsReportRead
 from app.schemas.telemetry import (
     DeviceEventRead,
     PollResponse,
@@ -30,7 +32,7 @@ from app.schemas.telemetry import (
     TelemetryRecalculationResponse,
     TelemetrySampleRead,
 )
-from app.services.telemetry import estimate_runtime_for_sample
+from app.services.telemetry import domain_profile_from_orm, estimate_runtime_for_sample
 
 router = APIRouter(tags=["telemetry"])
 
@@ -95,6 +97,41 @@ def _normalize_query_timestamp(value: datetime | None, name: str) -> datetime | 
             detail=f"{name} must include a timezone offset (ISO 8601 UTC).",
         )
     return value.astimezone(UTC)
+
+
+@router.get(
+    "/devices/{device_id}/diagnostics",
+    response_model=DiagnosticsReportRead,
+    summary="Analyze battery diagnostics",
+)
+async def get_device_diagnostics(
+    device_id: UUID,
+    db: DbSession,
+    days: Annotated[int, Query(ge=1, le=365)] = 30,
+    limit: Annotated[int, Query(ge=10, le=20000)] = 5000,
+) -> DiagnosticsReportRead:
+    """Derive SoC confidence and battery health from stored telemetry only."""
+    await get_device_or_404(db, device_id)
+    now = datetime.now(UTC)
+    profile = await load_battery_profile(db, device_id)
+    statement = (
+        select(TelemetrySample)
+        .where(
+            TelemetrySample.device_id == device_id,
+            TelemetrySample.timestamp >= now - timedelta(days=days),
+        )
+        .order_by(TelemetrySample.timestamp.asc(), TelemetrySample.id.asc())
+        .limit(limit)
+    )
+    result = await db.execute(statement)
+    samples = [DiagnosticsSample.model_validate(sample) for sample in result.scalars().all()]
+    report = DiagnosticsEngine.analyze(
+        str(device_id),
+        samples,
+        domain_profile_from_orm(profile),
+        as_of=now,
+    )
+    return DiagnosticsReportRead.model_validate(report)
 
 
 @router.get(
