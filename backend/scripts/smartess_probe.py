@@ -36,6 +36,8 @@ AUTH_ACTION = "authSource"
 DEVICE_LIST_ACTION = "webQueryDeviceEs"
 LAST_DATA_ACTION = "querySPDeviceLastData"
 ENERGY_FLOW_ACTION = "queryDeviceEnergyFlow"
+WEB_AUTH_PATH = "/ppr/web/dis/account/pub/authSource"
+_MODERN_SUCCESS_CODES = frozenset({0, 200})
 
 _SENSITIVE_KEY_PARTS = (
     "password",
@@ -74,7 +76,11 @@ def generate_salt(now_seconds: float | None = None) -> str:
 
 
 def build_auth_signature(salt: str, password: str, action: str = AUTH_ACTION) -> str:
-    """Compute ``sha1(salt + sha1(password) + action)`` for the login request."""
+    """Compute ``sha1(salt + sha1(password) + action)`` for the login request.
+
+    Verified live against the modern web-portal JSON auth endpoint as well as
+    the legacy ``GET /public/`` endpoint.
+    """
     return sha1_hex(f"{salt}{sha1_hex(password)}{action}")
 
 
@@ -139,6 +145,7 @@ def build_request_plan(
     sn: str | None,
     devcode: str | None,
     devaddr: int,
+    auth_url: str | None = None,
 ) -> list[dict[str, Any]]:
     """Describe the read-only signed requests for dry-run output."""
     url = endpoint_url(base_url)
@@ -150,10 +157,29 @@ def build_request_plan(
     }
     token_placeholder = "<token-from-auth-response>"
     auth_placeholder = "<computed: sha1(salt + sha1(password) + action)>"
+    web_auth_placeholder = "<computed: sha1(salt + sha1(password) + action)>"
     signed_placeholder = "<computed: sha1(salt + secret + token + action)>"
     salt_placeholder = "<current-unix-ms>"
-    return [
-        {
+    if auth_url:
+        auth_request: dict[str, Any] = {
+            "name": "authenticate",
+            "method": "POST",
+            "url": auth_url,
+            "headers": {
+                "Content-Type": "application/json",
+                "i18n": "en_US",
+                "project": "DESS",
+            },
+            "json": {
+                "company-key": company_key,
+                "salt": salt_placeholder,
+                "sign": web_auth_placeholder,
+                "source": 1,
+                "usr": username or "",
+            },
+        }
+    else:
+        auth_request = {
             "name": "authenticate",
             "method": "GET",
             "url": url,
@@ -164,7 +190,9 @@ def build_request_plan(
                 "sign": auth_placeholder,
                 "salt": salt_placeholder,
             },
-        },
+        }
+    return [
+        auth_request,
         {
             "name": "list_devices",
             "method": "GET",
@@ -243,13 +271,97 @@ def _clean_text(value: object) -> str | None:
     return None
 
 
-def _extract_session(payload: object) -> tuple[str, str] | None:
+def _is_missing_marker(value: object) -> bool:
+    return value is None or (isinstance(value, str) and not value.strip())
+
+
+def _coerce_int(value: object) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        try:
+            return int(value.strip())
+        except ValueError:
+            return None
+    return None
+
+
+def _coerce_bool(value: object) -> bool | None:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in {0, 1}:
+        return bool(value)
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in {"true", "1"}:
+            return True
+        if lowered in {"false", "0"}:
+            return False
+    return None
+
+
+def _extract_envelope_data(payload: object) -> object | None:
+    """Return legacy ``dat`` when present and non-null, otherwise modern ``data``."""
     if not isinstance(payload, dict):
         return None
-    err = payload.get("err")
-    if err not in (None, 0, "0", ""):
-        return None
     dat = payload.get("dat")
+    if dat is not None:
+        return dat
+    return payload.get("data")
+
+
+def _envelope_error(payload: object) -> str | None:
+    """Describe a legacy or modern envelope error, or return ``None`` on success."""
+    if not isinstance(payload, dict):
+        return None
+    legacy_raw = payload.get("err")
+    if legacy_raw is None:
+        legacy_raw = payload.get("error")
+    if not _is_missing_marker(legacy_raw):
+        if _coerce_int(legacy_raw) == 0:
+            return None
+        message = (
+            _clean_text(payload.get("msg"))
+            or _clean_text(payload.get("message"))
+            or _clean_text(payload.get("desc"))
+        )
+        detail = f": {message}" if message else ""
+        return f"err={legacy_raw}{detail}"
+
+    success_raw = payload.get("success")
+    code_raw = payload.get("code")
+    has_success = not _is_missing_marker(success_raw)
+    has_code = not _is_missing_marker(code_raw)
+    if not has_success and not has_code:
+        return None
+    success = _coerce_bool(success_raw) if has_success else None
+    numeric_code = _coerce_int(code_raw) if has_code else None
+    success_ok = not has_success or success is True
+    code_ok = not has_code or numeric_code in _MODERN_SUCCESS_CODES
+    if success_ok and code_ok:
+        return None
+    parts: list[str] = []
+    if has_code:
+        parts.append(f"code={code_raw}")
+    if has_success:
+        parts.append(f"success={success_raw}")
+    label = ", ".join(parts)
+    message = (
+        _clean_text(payload.get("errorMessage"))
+        or _clean_text(payload.get("message"))
+        or _clean_text(payload.get("msg"))
+        or _clean_text(payload.get("desc"))
+    )
+    detail = f": {message}" if message else ""
+    return f"{label}{detail}"
+
+
+def _extract_session(payload: object) -> tuple[str, str] | None:
+    if _envelope_error(payload) is not None:
+        return None
+    dat = _extract_envelope_data(payload)
     if not isinstance(dat, dict):
         return None
     token = _clean_text(dat.get("token"))
@@ -315,6 +427,25 @@ def _print_request(name: str, url: str, params: dict[str, str], secrets: Sequenc
     )
 
 
+def _print_post_request(
+    name: str,
+    url: str,
+    body: dict[str, object],
+    headers: dict[str, str],
+    secrets: Sequence[str],
+) -> None:
+    _print_json(
+        {
+            "event": "request",
+            "name": name,
+            "method": "POST",
+            "url": url,
+            "headers": redact_data(headers, secrets=secrets),
+            "json": redact_data(body, secrets=secrets),
+        }
+    )
+
+
 def _print_error(name: str, exc: Exception, secrets: Sequence[str]) -> None:
     _print_json(
         {
@@ -346,11 +477,17 @@ def run_probe(args: argparse.Namespace) -> int:
         if args.company_key is not None
         else os.environ.get("SMARTESS_COMPANY_KEY") or DEFAULT_COMPANY_KEY
     )
+    raw_auth_url = (
+        args.auth_url if args.auth_url is not None else os.environ.get("SMARTESS_AUTH_URL")
+    )
+    auth_url = raw_auth_url.strip() if isinstance(raw_auth_url, str) else ""
+    if not auth_url:
+        auth_url = None
     pn = args.pn if args.pn is not None else os.environ.get("SMARTESS_PN")
     sn = args.sn if args.sn is not None else os.environ.get("SMARTESS_SN")
     devcode = args.devcode if args.devcode is not None else os.environ.get("SMARTESS_DEVCODE")
     devaddr = args.devaddr if args.devaddr is not None else _env_int("SMARTESS_DEVADDR", 1)
-    base_secrets = [item for item in (username, password) if item]
+    base_secrets = [item for item in (username, password, company_key) if item]
 
     if args.dry_run:
         plan = build_request_plan(
@@ -361,6 +498,7 @@ def run_probe(args: argparse.Namespace) -> int:
             sn=sn,
             devcode=devcode,
             devaddr=devaddr,
+            auth_url=auth_url,
         )
         _print_json(
             {
@@ -394,16 +532,35 @@ def run_probe(args: argparse.Namespace) -> int:
     try:
         with httpx.Client(timeout=float(args.timeout), follow_redirects=True) as client:
             auth_salt = generate_salt()
-            auth_params = {
-                "action": AUTH_ACTION,
-                "usr": username,
-                "company-key": company_key,
-                "sign": build_auth_signature(auth_salt, password, AUTH_ACTION),
-                "salt": auth_salt,
-            }
-            secrets.append(auth_params["sign"])
-            _print_request("authenticate", url, auth_params, secrets)
-            auth_response = client.get(url, params=auth_params, headers=_REQUEST_HEADERS)
+            if auth_url is not None:
+                auth_signature = build_auth_signature(auth_salt, password, AUTH_ACTION)
+                secrets.append(auth_signature)
+                auth_body: dict[str, object] = {
+                    "company-key": company_key,
+                    "salt": auth_salt,
+                    "sign": auth_signature,
+                    "source": 1,
+                    "usr": username,
+                }
+                auth_headers = {
+                    **_REQUEST_HEADERS,
+                    "Content-Type": "application/json",
+                    "i18n": "en_US",
+                    "project": "DESS",
+                }
+                _print_post_request("authenticate", auth_url, auth_body, auth_headers, secrets)
+                auth_response = client.post(auth_url, json=auth_body, headers=auth_headers)
+            else:
+                auth_params = {
+                    "action": AUTH_ACTION,
+                    "usr": username,
+                    "company-key": company_key,
+                    "sign": build_auth_signature(auth_salt, password, AUTH_ACTION),
+                    "salt": auth_salt,
+                }
+                secrets.append(auth_params["sign"])
+                _print_request("authenticate", url, auth_params, secrets)
+                auth_response = client.get(url, params=auth_params, headers=_REQUEST_HEADERS)
             _print_json(
                 {
                     "event": "response",
@@ -413,13 +570,25 @@ def run_probe(args: argparse.Namespace) -> int:
             )
             if not auth_response.is_success:
                 return 1
-            session = _extract_session(_parse_json(auth_response))
+            auth_payload = _parse_json(auth_response)
+            session = _extract_session(auth_payload)
             if session is None:
+                envelope_error = _envelope_error(auth_payload)
+                if envelope_error is not None:
+                    message = _scrub_text(
+                        f"SmartESS authentication failed ({envelope_error}).",
+                        secrets,
+                    )
+                else:
+                    message = (
+                        "Authentication response did not include dat.token/dat.secret "
+                        "or data.token/data.secret."
+                    )
                 _print_json(
                     {
                         "event": "error",
                         "name": "authenticate",
-                        "message": "Authentication response did not include dat.token/dat.secret.",
+                        "message": message,
                     }
                 )
                 return 1
@@ -455,7 +624,7 @@ def run_probe(args: argparse.Namespace) -> int:
                     "devaddr": str(devaddr),
                 }
             elif list_response.is_success:
-                identifiers = _find_identifiers(list_payload)
+                identifiers = _find_identifiers(_extract_envelope_data(list_payload))
 
             if identifiers is None:
                 _print_json(
@@ -539,6 +708,15 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             f"Vendor API base URL (default: {DEFAULT_BASE_URL}); the /public/ path is "
             "appended automatically when missing."
+        ),
+    )
+    parser.add_argument(
+        "--auth-url",
+        default=os.environ.get("SMARTESS_AUTH_URL") or None,
+        help=(
+            "Modern web-portal JSON login URL (or SMARTESS_AUTH_URL). When set, "
+            "authentication uses a signed JSON POST here instead of the legacy "
+            "GET /public/?action=authSource flow."
         ),
     )
     parser.add_argument(

@@ -86,6 +86,27 @@ def _auth_ok(
     return httpx.Response(200, json={"err": 0, "msg": "success", "dat": dat})
 
 
+def _modern_auth_ok(
+    token: str = "token-modern",
+    secret: str = "secret-modern",
+    uid: object = "uid-modern",
+    code: object = 200,
+    **extra: object,
+) -> httpx.Response:
+    data: dict[str, object] = {"token": token, "secret": secret, "uid": uid, **extra}
+    return httpx.Response(
+        200,
+        json={
+            "code": code,
+            "success": True,
+            "errorMessage": None,
+            "message": "success",
+            "ms": 12,
+            "data": data,
+        },
+    )
+
+
 def _credentials() -> dict[str, Any]:
     return {
         "username": TEST_USERNAME,
@@ -274,6 +295,195 @@ async def test_authenticate_parses_session_and_reuses_cache(
     assert len(captured) == 1
 
 
+async def test_authenticate_supports_modern_success_envelope(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return _modern_auth_ok(
+            token="modern-tok-123",
+            secret="modern-sec-456",
+            uid=4321,
+            expires_in=1800,
+        )
+
+    provider = _make_provider(handler)
+    with caplog.at_level(logging.DEBUG):
+        session = await provider.authenticate(dict(_credentials()))
+
+    assert session.provider == "smartess"
+    assert session.token == "modern-tok-123"
+    assert session.metadata == {
+        "uid": "4321",
+        "secret": "modern-sec-456",
+        "username": TEST_USERNAME,
+    }
+    assert session.expires_at == FIXED_TIMESTAMP + timedelta(seconds=1800)
+    for leaked in (TEST_PASSWORD, "modern-tok-123", "modern-sec-456", TEST_USERNAME):
+        assert leaked not in caplog.text
+
+    cached = await provider.authenticate(dict(_credentials()))
+    assert cached == session
+
+
+async def test_authenticate_uses_modern_json_post_when_auth_url_configured() -> None:
+    auth_url = "https://api.valueclouds.com/ppr/web/dis/account/pub/authSource"
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if str(request.url) == auth_url:
+            assert request.method == "POST"
+            assert request.headers["i18n"] == "en_US"
+            assert request.headers["project"] == "DESS"
+            assert request.headers["content-type"].startswith("application/json")
+            body = json.loads(request.content.decode("utf-8"))
+            assert body == {
+                "company-key": TEST_COMPANY_KEY,
+                "salt": FIXED_SALT,
+                "sign": build_auth_signature(FIXED_SALT, TEST_PASSWORD, AUTH_ACTION),
+                "source": 1,
+                "usr": TEST_USERNAME,
+            }
+            expected_sign = hashlib.sha1(
+                (
+                    f"{FIXED_SALT}{hashlib.sha1(TEST_PASSWORD.encode()).hexdigest()}{AUTH_ACTION}"
+                ).encode()
+            ).hexdigest()
+            assert body["sign"] == expected_sign
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "success": True,
+                    "message": None,
+                    "errorMessage": None,
+                    "data": {
+                        "token": "web-token-123",
+                        "secret": "web-secret-456",
+                        "auth": "ignored-value",
+                    },
+                },
+            )
+        assert request.method == "GET"
+        assert str(request.url).startswith(BASE_URL)
+        assert request.url.params["token"] == "web-token-123"
+        return httpx.Response(
+            200,
+            json={"code": 0, "success": True, "message": None, "data": {"list": []}},
+        )
+
+    provider = _make_provider(handler, smartess_auth_url=auth_url)
+    session = await provider.authenticate(dict(_credentials()))
+
+    assert session.provider == "smartess"
+    assert session.token == "web-token-123"
+    assert session.metadata["secret"] == "web-secret-456"
+    assert session.metadata["username"] == TEST_USERNAME
+
+    devices = await provider.list_devices(session)
+    assert devices == []
+    assert len(requests) == 2
+    assert requests[0].method == "POST"
+    assert requests[1].method == "GET"
+
+
+async def test_authenticate_modern_post_rejection_redacts_secrets() -> None:
+    auth_url = "https://api.valueclouds.com/ppr/web/dis/account/pub/authSource"
+    secret_password = "PostFlowSecretPassw0rd!"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "POST"
+        assert str(request.url) == auth_url
+        return httpx.Response(
+            200,
+            json={
+                "code": 401,
+                "success": False,
+                "errorMessage": f"rejected {secret_password}",
+                "message": "unauthorized",
+                "data": None,
+            },
+        )
+
+    provider = _make_provider(
+        handler,
+        smartess_auth_url=auth_url,
+        smartess_password=secret_password,
+    )
+    with pytest.raises(ProviderAuthenticationError) as exc_info:
+        await provider.authenticate(
+            {
+                "username": TEST_USERNAME,
+                "password": secret_password,
+                "company_key": TEST_COMPANY_KEY,
+            }
+        )
+
+    message = str(exc_info.value)
+    assert "code=401" in message
+    assert "success=False" in message
+    assert "rejected" in message
+    assert "<redacted>" in message
+    assert secret_password not in message
+
+
+async def test_authenticate_modern_rejection_surfaces_error_without_leaking_secrets() -> None:
+    secret_password = "UltraSecretPassw0rd!"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "code": 995000,
+                "success": False,
+                "errorMessage": f"invalid password {secret_password}",
+                "message": "login rejected",
+                "ms": 8,
+                "data": None,
+            },
+        )
+
+    provider = _make_provider(handler, smartess_password=secret_password)
+    with pytest.raises(ProviderAuthenticationError) as exc_info:
+        await provider.authenticate(
+            {
+                "username": TEST_USERNAME,
+                "password": secret_password,
+                "company_key": TEST_COMPANY_KEY,
+            }
+        )
+    message = str(exc_info.value)
+    assert "authentication failed" in message.lower()
+    assert "code=995000" in message
+    assert "success=False" in message
+    assert "invalid password" in message
+    assert "<redacted>" in message
+    assert secret_password not in message
+
+
+async def test_authenticate_legacy_error_falls_back_to_desc_with_redaction() -> None:
+    secret_password = "LegacySecretPassw0rd!"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"err": 2, "desc": f"bad sign {secret_password}"})
+
+    provider = _make_provider(handler, smartess_password=secret_password)
+    with pytest.raises(ProviderAuthenticationError) as exc_info:
+        await provider.authenticate(
+            {
+                "username": TEST_USERNAME,
+                "password": secret_password,
+                "company_key": TEST_COMPANY_KEY,
+            }
+        )
+
+    message = str(exc_info.value)
+    assert "err=2" in message
+    assert "bad sign" in message
+    assert "<redacted>" in message
+    assert secret_password not in message
+
+
 async def test_authenticate_wraps_auth_and_network_errors_without_leaking_secrets() -> None:
     secret_password = "UltraSecretPassw0rd!"
 
@@ -394,6 +604,77 @@ async def test_list_devices_falls_back_to_configured_identifiers() -> None:
     assert devices[0].device_id == "pn=PN-ENV|sn=SN-ENV|dc=DC-ENV|addr=2"
     assert devices[0].serial_number == "SN-ENV"
     assert devices[0].provider == "smartess"
+
+
+async def test_list_devices_and_fetch_latest_support_modern_envelope() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        action = request.url.params.get("action")
+        if action == AUTH_ACTION:
+            return _modern_auth_ok(token="tok-modern", secret="sec-modern")
+        if action == DEVICE_LIST_ACTION:
+            return httpx.Response(
+                200,
+                json={
+                    "code": 200,
+                    "success": True,
+                    "errorMessage": None,
+                    "message": "success",
+                    "ms": 5,
+                    "data": {
+                        "list": [
+                            {
+                                "pn": "PN-MODERN-1",
+                                "sn": "SN-MODERN-1",
+                                "devcode": "DC-MODERN-1",
+                                "devaddr": 1,
+                                "name": "Modern Inverter",
+                                "model": "VP-MODERN",
+                            }
+                        ]
+                    },
+                },
+            )
+        if action == LAST_DATA_ACTION:
+            return httpx.Response(
+                200,
+                json={
+                    "code": 200,
+                    "success": True,
+                    "message": "success",
+                    "data": {
+                        "dataList": [
+                            {"title": "Grid voltage", "value": "229.8", "unit": "V"},
+                            {"title": "AC output active power", "value": "540", "unit": "W"},
+                            {"title": "PV power", "value": "410", "unit": "W"},
+                            {"title": "Battery voltage", "value": "51.6", "unit": "V"},
+                            {"title": "Battery charging current", "value": "0", "unit": "A"},
+                            {"title": "Battery discharge current", "value": "12.5", "unit": "A"},
+                            {"title": "Battery capacity", "value": "71", "unit": "%"},
+                        ],
+                        "token": "vendor-token-leak",
+                    },
+                },
+            )
+        raise AssertionError(f"unexpected action {action}")
+
+    provider = _make_provider(handler)
+    session = await provider.authenticate(dict(_credentials()))
+    devices = await provider.list_devices(session)
+    snapshot = await provider.fetch_latest(session, DEVICE)
+
+    assert len(devices) == 1
+    assert devices[0].device_id == "pn=PN-MODERN-1|sn=SN-MODERN-1|dc=DC-MODERN-1|addr=1"
+    assert devices[0].name == "Modern Inverter"
+    assert snapshot.grid_voltage == 229.8
+    assert snapshot.load_watts == 540.0
+    assert snapshot.battery_voltage == 51.6
+    assert snapshot.battery_current == -12.5
+    assert snapshot.raw_soc == 71.0
+    assert snapshot.mode is InverterMode.BATTERY
+    serialized = json.dumps(snapshot.raw_payload)
+    assert "tok-modern" not in serialized
+    assert "sec-modern" not in serialized
+    assert "vendor-token-leak" not in serialized
 
 
 # ----------------------------------------------------------------- fetch_latest
@@ -566,6 +847,156 @@ async def test_fetch_latest_handles_missing_optional_fields_and_flow_failure() -
     assert snapshot.raw_payload["energy_flow"] is None
     assert snapshot.raw_payload["energy_flow_skipped"] is True
     assert snapshot.raw_payload["mode_flag"] == "Battery mode"
+
+
+async def test_fetch_latest_parses_modern_pars_groups() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            return _modern_auth_ok(token="tok-pars", secret="sec-pars")
+        action = request.url.params.get("action")
+        if action == LAST_DATA_ACTION:
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "success": True,
+                    "message": None,
+                    "data": {
+                        "gts": "2026-12-20T12:00:00Z",
+                        "pars": {
+                            "gd_": [
+                                {
+                                    "id": "gd_grid_voltage",
+                                    "par": "Grid voltage",
+                                    "unit": "V",
+                                    "val": "230.4",
+                                },
+                                {
+                                    "id": "gd_grid_frequency",
+                                    "par": "Grid frequency",
+                                    "unit": "Hz",
+                                    "val": "50.0",
+                                },
+                            ],
+                            "pv_": [
+                                {
+                                    "id": "pv_voltage",
+                                    "par": "PV Input voltage",
+                                    "unit": "V",
+                                    "val": "61.5",
+                                },
+                                {
+                                    "id": "pv_output_power",
+                                    "par": "PV Charging power",
+                                    "unit": "W",
+                                    "val": "820",
+                                },
+                            ],
+                            "bt_": [
+                                {
+                                    "id": "bt_battery_voltage",
+                                    "par": "Battery voltage",
+                                    "unit": "V",
+                                    "val": "52.4",
+                                },
+                                {
+                                    "id": "bt_charging_current",
+                                    "par": "Battery charging current",
+                                    "unit": "A",
+                                    "val": "3.5",
+                                },
+                                {
+                                    "id": "bt_discharge_current",
+                                    "par": "Battery discharge current",
+                                    "unit": "A",
+                                    "val": "0",
+                                },
+                                {
+                                    "id": "bt_battery_capacity",
+                                    "par": "Battery capacity",
+                                    "unit": "%",
+                                    "val": "78",
+                                },
+                            ],
+                            "bc_": [
+                                {
+                                    "id": "bc_load_percent",
+                                    "par": "Output load percent",
+                                    "unit": "%",
+                                    "val": "35",
+                                },
+                            ],
+                        },
+                    },
+                },
+            )
+        if action == ENERGY_FLOW_ACTION:
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "success": True,
+                    "data": {"gts": "2026-12-20T12:00:00Z", "pars": {}},
+                },
+            )
+        raise AssertionError(f"unexpected action {action}")
+
+    provider = _make_provider(handler, smartess_auth_url="https://auth.example.test/authSource")
+    session = await provider.authenticate(dict(_credentials()))
+    snapshot = await provider.fetch_latest(session, DEVICE)
+
+    assert snapshot.grid_voltage == 230.4
+    assert snapshot.grid_frequency == 50.0
+    assert snapshot.load_percent == 35.0
+    assert snapshot.pv_voltage == 61.5
+    assert snapshot.pv_watts == 820.0
+    assert snapshot.battery_voltage == 52.4
+    assert snapshot.battery_current == 3.5
+    assert snapshot.battery_power == 183.4
+    assert snapshot.raw_soc == 78.0
+    assert snapshot.mode is InverterMode.GRID
+
+
+async def test_fetch_latest_skips_disabled_energy_flow_action_without_invalidating_session() -> (
+    None
+):
+    auth_calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal auth_calls
+        action = request.url.params.get("action")
+        if action == AUTH_ACTION:
+            auth_calls += 1
+            return _auth_ok(token="tok-flow", secret="sec-flow")
+        if action == LAST_DATA_ACTION:
+            return httpx.Response(
+                200,
+                json={
+                    "err": 0,
+                    "dat": {"Battery voltage": "51.2", "Grid voltage": "230.0"},
+                },
+            )
+        if action == ENERGY_FLOW_ACTION:
+            return httpx.Response(
+                200,
+                json={
+                    "err": 8,
+                    "desc": "ERR_FORBIDDEN(can not found action: queryDeviceEnergyFlow)",
+                },
+            )
+        raise AssertionError(f"unexpected action {action}")
+
+    provider = _make_provider(handler)
+    session = await provider.authenticate(dict(_credentials()))
+    snapshot = await provider.fetch_latest(session, DEVICE)
+    cached = await provider.authenticate(dict(_credentials()))
+
+    assert snapshot.battery_voltage == 51.2
+    assert snapshot.grid_voltage == 230.0
+    assert snapshot.raw_payload["energy_flow"] is None
+    assert snapshot.raw_payload["energy_flow_skipped"] is True
+    assert cached == session
+    assert auth_calls == 1
 
 
 async def test_fetch_latest_without_grid_reading_and_no_discharge_is_unknown() -> None:
@@ -762,6 +1193,65 @@ async def test_auth_error_invalidates_cache_and_next_authenticate_logs_in_again(
 
     with pytest.raises(ProviderAuthenticationError, match="rejected the session"):
         await provider.fetch_latest(first, DEVICE)
+
+    second = await provider.authenticate(dict(_credentials()))
+    assert second.token == "tok-2"
+    assert auth_calls == 2
+
+    snapshot = await provider.fetch_latest(second, DEVICE)
+    assert snapshot.battery_current == 5.0
+    assert snapshot.mode is InverterMode.GRID
+
+
+async def test_modern_envelope_rejection_on_signed_request_invalidates_session() -> None:
+    auth_calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal auth_calls
+        action = request.url.params.get("action")
+        if action == AUTH_ACTION:
+            auth_calls += 1
+            return _modern_auth_ok(token=f"tok-{auth_calls}", secret=f"sec-{auth_calls}")
+        if action == LAST_DATA_ACTION:
+            if request.url.params.get("token") == "tok-1":
+                return httpx.Response(
+                    200,
+                    json={
+                        "code": 401,
+                        "success": False,
+                        "errorMessage": "session expired for tok-1",
+                        "message": "unauthorized",
+                        "data": None,
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "code": 200,
+                    "success": True,
+                    "data": {
+                        "Battery voltage": 52.8,
+                        "Battery charging current": 5,
+                        "Battery discharge current": 0,
+                        "Grid voltage": 230.0,
+                        "AC output active power": 500,
+                        "PV power": 200,
+                    },
+                },
+            )
+        raise AssertionError(f"unexpected action {action}")
+
+    provider = _make_provider(handler)
+    first = await provider.authenticate(dict(_credentials()))
+    assert first.token == "tok-1"
+
+    with pytest.raises(ProviderAuthenticationError, match="rejected the session") as exc_info:
+        await provider.fetch_latest(first, DEVICE)
+    message = str(exc_info.value)
+    assert "code=401" in message
+    assert "success=False" in message
+    assert "session expired" in message
+    assert "tok-1" not in message
 
     second = await provider.authenticate(dict(_credentials()))
     assert second.token == "tok-2"

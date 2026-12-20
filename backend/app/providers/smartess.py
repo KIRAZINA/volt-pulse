@@ -4,9 +4,12 @@ The DessMonitor public API is a signed query-parameter protocol:
 
 * ``salt`` is the current Unix time in milliseconds as a string.
 * Login (``action=authSource``) signs ``salt + sha1(password) + action`` and
-  returns ``dat.token``, ``dat.secret``, and ``dat.uid``.
+  returns ``dat.token``, ``dat.secret``, and ``dat.uid`` (legacy envelope) or
+  the equivalent fields inside ``data`` (modern envelope).
 * Authenticated requests sign ``salt + secret + token + action`` and send
   ``sign``, ``salt``, ``token``, and ``action`` as query parameters.
+* Both response envelopes are accepted: legacy ``{err, msg/desc, dat}`` and
+  modern ``{success, code, errorMessage/message, data}``.
 
 Passwords, secrets, tokens, signatures, and salts are never logged or stored in
 ``TelemetrySnapshot.raw_payload``.
@@ -49,12 +52,16 @@ DEVICE_LIST_ACTION = "webQueryDeviceEs"
 LAST_DATA_ACTION = "querySPDeviceLastData"
 ENERGY_FLOW_ACTION = "queryDeviceEnergyFlow"
 
+# Modern web-portal login endpoint (JSON POST) captured from DessMonitor.
+WEB_AUTH_PATH = "/ppr/web/dis/account/pub/authSource"
+
 _USER_AGENT = "volt-pulse/0.1 (SmartESS provider)"
 _GRID_VOLTAGE_THRESHOLD = 50.0
 _HEAVY_DISCHARGE_THRESHOLD_AMPS = 1.0
 _DEFAULT_SESSION_TTL_SECONDS = 1800.0
 _SESSION_REFRESH_MARGIN_SECONDS = 60.0
 _AUTH_ERROR_CODES = frozenset({401, 403, 1001, 1002, 1003, 1004, 1005, 1006, 1007})
+_MODERN_SUCCESS_CODES = frozenset({0, 200})
 _AUTH_MESSAGE_HINTS = (
     "auth",
     "token",
@@ -70,13 +77,32 @@ _AUTH_MESSAGE_HINTS = (
     "失效",
     "过期",
 )
+# Some hosts wrap an unknown/disabled action in "ERR_FORBIDDEN(...)" while the
+# session itself is still valid; do not treat those as authentication failures.
+_NON_AUTH_ACTION_HINTS = (
+    "not found action",
+    "unknown action",
+    "unsupported action",
+    "format error",
+)
 
 _NUMBER_PATTERN = re.compile(r"[-+]?\d+(?:\.\d+)?")
 _UNIT_SUFFIX_PATTERN = re.compile(r"\([^)]*\)|\[[^\]]*\]")
 _NON_ALNUM_PATTERN = re.compile(r"[^a-z0-9]+")
 _ID_PAIR_SPLIT = re.compile(r"[|&]")
 
-_LABEL_KEYS = ("title", "name", "label", "fieldName", "fieldTitle", "key", "field", "item")
+_LABEL_KEYS = (
+    "title",
+    "name",
+    "par",
+    "label",
+    "fieldName",
+    "fieldTitle",
+    "key",
+    "field",
+    "item",
+    "id",
+)
 _VALUE_KEYS = ("value", "val", "data", "reading", "content")
 
 _FIELD_ALIASES: dict[str, tuple[str, ...]] = {
@@ -221,7 +247,11 @@ def sha1_hex(value: str) -> str:
 
 
 def build_auth_signature(salt: str, password: str, action: str = AUTH_ACTION) -> str:
-    """Compute ``sha1(salt + sha1(password) + action)`` for the login request."""
+    """Compute ``sha1(salt + sha1(password) + action)`` for the login request.
+
+    Verified live against the modern web-portal JSON auth endpoint as well as
+    the legacy ``GET /public/`` endpoint.
+    """
     return sha1_hex(f"{salt}{sha1_hex(password)}{action}")
 
 
@@ -396,7 +426,35 @@ def _coerce_int(value: object) -> int | None:
 
 def _looks_like_auth_error(message: str) -> bool:
     lowered = message.lower()
+    if any(hint in lowered for hint in _NON_AUTH_ACTION_HINTS):
+        return False
     return any(hint in lowered for hint in _AUTH_MESSAGE_HINTS)
+
+
+def _is_missing_marker(value: object) -> bool:
+    return value is None or (isinstance(value, str) and not value.strip())
+
+
+def _coerce_bool(value: object) -> bool | None:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in {0, 1}:
+        return bool(value)
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in {"true", "1"}:
+            return True
+        if lowered in {"false", "0"}:
+            return False
+    return None
+
+
+def _extract_envelope_data(payload: Mapping[str, object]) -> object | None:
+    """Return legacy ``dat`` when present and non-null, otherwise modern ``data``."""
+    dat = payload.get("dat")
+    if dat is not None:
+        return dat
+    return payload.get("data")
 
 
 def _first_mapping_value(mapping: Mapping[object, object], keys: Sequence[str]) -> object | None:
@@ -553,6 +611,10 @@ class SmartEssProvider(BaseInverterProvider):
         if timeout_seconds is not None and timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be positive.")
         self._base_url = resolved.smartess_base_url
+        configured_auth_url = _clean_text(resolved.smartess_auth_url)
+        if configured_auth_url is None and WEB_AUTH_PATH in resolved.smartess_base_url:
+            configured_auth_url = resolved.smartess_base_url
+        self._auth_url = configured_auth_url
         self._default_company_key = resolved.smartess_company_key
         self._fallback_devaddr = resolved.smartess_devaddr
         self._fallback_devcode = resolved.smartess_devcode
@@ -564,7 +626,7 @@ class SmartEssProvider(BaseInverterProvider):
         self._transport = transport
         self._clock: Callable[[], float] = clock or time.time
         self._cached_session: AuthSession | None = None
-        self._cache_key: tuple[str, str, str, str] | None = None
+        self._cache_key: tuple[str, str, str, str, str] | None = None
 
     # ------------------------------------------------------------------ public
 
@@ -584,27 +646,48 @@ class SmartEssProvider(BaseInverterProvider):
                 "SMARTESS_PASSWORD in the backend environment."
             )
 
-        cache_key = (self.endpoint_url, username, company_key, sha1_hex(password))
+        cache_key = (
+            self._auth_url or "",
+            self.endpoint_url,
+            username,
+            company_key,
+            sha1_hex(password),
+        )
         cached = self._cached_session
         if cached is not None and self._cache_key == cache_key and not self._is_near_expiry(cached):
             return cached
 
         salt = generate_salt(self._clock())
         signature = build_auth_signature(salt, password, AUTH_ACTION)
-        params = {
-            "action": AUTH_ACTION,
-            "usr": username,
-            "company-key": company_key,
-            "sign": signature,
-            "salt": salt,
-        }
-        payload = await self._get_json(
-            AUTH_ACTION,
-            params,
-            sensitive=(password, signature),
-            auth_context=True,
-        )
-        dat = payload.get("dat")
+        if self._auth_url is not None:
+            payload = await self._post_json(
+                self._auth_url,
+                {
+                    "company-key": company_key,
+                    "salt": salt,
+                    "sign": signature,
+                    "source": 1,
+                    "usr": username,
+                },
+                action=AUTH_ACTION,
+                sensitive=(password, signature, username, company_key),
+                auth_context=True,
+            )
+        else:
+            params = {
+                "action": AUTH_ACTION,
+                "usr": username,
+                "company-key": company_key,
+                "sign": signature,
+                "salt": salt,
+            }
+            payload = await self._get_json(
+                AUTH_ACTION,
+                params,
+                sensitive=(password, signature, username, company_key),
+                auth_context=True,
+            )
+        dat = _extract_envelope_data(payload)
         if not isinstance(dat, Mapping):
             raise ProviderAuthenticationError(
                 "SmartESS authentication response did not include session data."
@@ -644,7 +727,7 @@ class SmartEssProvider(BaseInverterProvider):
             DEVICE_LIST_ACTION,
             {"page": "1", "pagesize": "100", "i18n": "en_US"},
         )
-        raw_devices = _extract_device_list(payload.get("dat"))
+        raw_devices = _extract_device_list(_extract_envelope_data(payload))
         devices: list[DeviceInfo] = []
         if raw_devices is not None:
             for item in raw_devices:
@@ -680,7 +763,7 @@ class SmartEssProvider(BaseInverterProvider):
             "i18n": "en_US",
         }
         last_payload = await self._signed_get(session, LAST_DATA_ACTION, identity)
-        last_dat = last_payload.get("dat")
+        last_dat = _extract_envelope_data(last_payload)
         last_fields: dict[str, object] = {}
         _collect_fields(last_dat if last_dat is not None else last_payload, last_fields)
         sources: list[Mapping[str, object]] = [last_fields]
@@ -702,7 +785,7 @@ class SmartEssProvider(BaseInverterProvider):
                     },
                 )
             else:
-                energy_dat = energy_payload.get("dat")
+                energy_dat = _extract_envelope_data(energy_payload)
                 flow_fields: dict[str, object] = {}
                 _collect_fields(
                     energy_dat if energy_dat is not None else energy_payload,
@@ -794,7 +877,12 @@ class SmartEssProvider(BaseInverterProvider):
             "token": session.token,
         }
         params.update(extra)
-        return params, (secret, session.token, signature)
+        sensitive_values = [secret, session.token, signature]
+        for key in ("pn", "sn", "devcode"):
+            identifier = extra.get(key)
+            if identifier and len(identifier) >= 4:
+                sensitive_values.append(identifier)
+        return params, tuple(sensitive_values)
 
     def _ensure_session(self, session: AuthSession) -> None:
         if session.provider != self.name:
@@ -833,15 +921,71 @@ class SmartEssProvider(BaseInverterProvider):
         sensitive: Sequence[str] = (),
         auth_context: bool = False,
     ) -> dict[str, Any]:
-        url = self.endpoint_url
-        headers = {"Accept": "application/json", "User-Agent": _USER_AGENT}
+        return await self._request_json(
+            "GET",
+            self.endpoint_url,
+            action=action,
+            params=params,
+            sensitive=sensitive,
+            auth_context=auth_context,
+        )
+
+    async def _post_json(
+        self,
+        url: str,
+        body: Mapping[str, object],
+        *,
+        action: str,
+        sensitive: Sequence[str] = (),
+        auth_context: bool = False,
+    ) -> dict[str, Any]:
+        return await self._request_json(
+            "POST",
+            url,
+            action=action,
+            json_body=body,
+            headers={
+                "Content-Type": "application/json",
+                "i18n": "en_US",
+                "project": "DESS",
+            },
+            sensitive=sensitive,
+            auth_context=auth_context,
+        )
+
+    async def _request_json(
+        self,
+        method: str,
+        url: str,
+        *,
+        action: str,
+        params: Mapping[str, str] | None = None,
+        json_body: Mapping[str, object] | None = None,
+        headers: Mapping[str, str] | None = None,
+        sensitive: Sequence[str] = (),
+        auth_context: bool = False,
+    ) -> dict[str, Any]:
+        request_headers = {"Accept": "application/json", "User-Agent": _USER_AGENT}
+        if headers:
+            request_headers.update(headers)
         try:
             async with httpx.AsyncClient(
                 timeout=httpx.Timeout(self._timeout_seconds),
                 follow_redirects=True,
                 transport=self._transport,
             ) as client:
-                response = await client.get(url, params=dict(params), headers=headers)
+                if method == "POST":
+                    response = await client.post(
+                        url,
+                        json=dict(json_body) if json_body is not None else None,
+                        headers=request_headers,
+                    )
+                else:
+                    response = await client.get(
+                        url,
+                        params=dict(params) if params is not None else None,
+                        headers=request_headers,
+                    )
         except httpx.TimeoutException:
             raise ProviderError(
                 f"SmartESS {action!r} request timed out after {self._timeout_seconds:g}s."
@@ -884,27 +1028,63 @@ class SmartEssProvider(BaseInverterProvider):
         sensitive: Sequence[str],
         auth_context: bool,
     ) -> None:
-        err_raw = payload.get("err")
-        if err_raw is None:
-            err_raw = payload.get("error")
-        if err_raw is None or (isinstance(err_raw, str) and not err_raw.strip()):
-            return
-        code = _coerce_int(err_raw)
-        if code == 0:
-            return
-        raw_message = _clean_text(payload.get("msg")) or _clean_text(payload.get("message")) or ""
+        legacy_raw = payload.get("err")
+        if legacy_raw is None:
+            legacy_raw = payload.get("error")
+
+        numeric_code: int | None
+        reference: str
+        raw_message: str
+        if not _is_missing_marker(legacy_raw):
+            numeric_code = _coerce_int(legacy_raw)
+            if numeric_code == 0:
+                return
+            reference = f"err={legacy_raw}"
+            raw_message = (
+                _clean_text(payload.get("msg"))
+                or _clean_text(payload.get("message"))
+                or _clean_text(payload.get("desc"))
+                or ""
+            )
+        else:
+            success_raw = payload.get("success")
+            code_raw = payload.get("code")
+            has_success = not _is_missing_marker(success_raw)
+            has_code = not _is_missing_marker(code_raw)
+            if not has_success and not has_code:
+                return
+            success = _coerce_bool(success_raw) if has_success else None
+            numeric_code = _coerce_int(code_raw) if has_code else None
+            success_ok = not has_success or success is True
+            code_ok = not has_code or numeric_code in _MODERN_SUCCESS_CODES
+            if success_ok and code_ok:
+                return
+            parts: list[str] = []
+            if has_code:
+                parts.append(f"code={code_raw}")
+            if has_success:
+                parts.append(f"success={success_raw}")
+            reference = ", ".join(parts)
+            raw_message = (
+                _clean_text(payload.get("errorMessage"))
+                or _clean_text(payload.get("message"))
+                or _clean_text(payload.get("msg"))
+                or _clean_text(payload.get("desc"))
+                or ""
+            )
+
         redacted_message = _redact_text(raw_message, sensitive)
         detail = f": {redacted_message}" if redacted_message else ""
         if auth_context:
             raise ProviderAuthenticationError(
-                f"SmartESS authentication failed (err={err_raw}){detail}."
+                f"SmartESS authentication failed ({reference}){detail}."
             )
-        if code in _AUTH_ERROR_CODES or _looks_like_auth_error(raw_message):
+        if numeric_code in _AUTH_ERROR_CODES or _looks_like_auth_error(raw_message):
             self._invalidate_session()
             raise ProviderAuthenticationError(
-                f"SmartESS {action!r} rejected the session (err={err_raw}){detail}."
+                f"SmartESS {action!r} rejected the session ({reference}){detail}."
             )
-        raise ProviderError(f"SmartESS {action!r} returned an error (err={err_raw}){detail}.")
+        raise ProviderError(f"SmartESS {action!r} returned an error ({reference}){detail}.")
 
     def _needs_energy_flow(self, fields: Mapping[str, object]) -> bool:
         for canonical in ("grid_voltage", "load_watts", "pv_watts"):

@@ -51,6 +51,10 @@ class Settings(BaseSettings):
     # SmartESS / DessMonitor (Eybond) provider. Credentials are optional; when
     # omitted, SmartESS authentication fails cleanly without affecting mock devices.
     smartess_base_url: str = Field(default="https://api.valueclouds.com/public/", min_length=1)
+    # Optional modern web-portal authentication endpoint. When set, login uses a
+    # signed JSON POST here while device/telemetry calls stay on ``base_url``.
+    # Leave unset to keep the legacy ``GET /public/?action=authSource`` flow.
+    smartess_auth_url: str | None = None
     smartess_username: str | None = None
     smartess_password: SecretStr | None = None
     smartess_company_key: str = Field(default="bnrl_frRFjjf8M", min_length=1)
@@ -69,6 +73,7 @@ class Settings(BaseSettings):
     telegram_timeout_seconds: float = Field(default=10.0, gt=0.0)
 
     @field_validator(
+        "smartess_auth_url",
         "smartess_username",
         "smartess_password",
         "smartess_devcode",

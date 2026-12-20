@@ -458,3 +458,270 @@ def test_live_network_error_is_reported_and_redacted(
     assert "demo@example.com" not in output
     assert '"event": "error"' in output
     assert "ConnectError" in output
+
+
+def test_live_mode_supports_modern_envelope(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    probe = _load_probe_module()
+    secret_password = "ModernPassw0rd!"
+    issued_token = "modern-opaque-token"
+    issued_secret = "modern-signing-secret"
+    calls: list[str] = []
+
+    class _FakeResponse:
+        def __init__(self, payload: dict[str, object]) -> None:
+            self.status_code = 200
+            self.headers = {"content-type": "application/json"}
+            self._payload = payload
+            self.is_success = True
+
+        def json(self) -> dict[str, object]:
+            return self._payload
+
+    class _FakeClient:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            pass
+
+        def __enter__(self) -> _FakeClient:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def get(
+            self,
+            url: str,
+            *,
+            params: dict[str, str],
+            headers: dict[str, str],
+        ) -> _FakeResponse:
+            action = params["action"]
+            calls.append(action)
+            if action == probe.AUTH_ACTION:
+                return _FakeResponse(
+                    {
+                        "code": 200,
+                        "success": True,
+                        "errorMessage": None,
+                        "message": "success",
+                        "ms": 3,
+                        "data": {"token": issued_token, "secret": issued_secret},
+                    }
+                )
+            if action == probe.DEVICE_LIST_ACTION:
+                return _FakeResponse(
+                    {
+                        "code": 200,
+                        "success": True,
+                        "data": {"list": [{"pn": "PN-1", "sn": "SN-1", "devcode": "DC-1"}]},
+                    }
+                )
+            if action == probe.LAST_DATA_ACTION:
+                return _FakeResponse(
+                    {
+                        "code": 200,
+                        "success": True,
+                        "data": {"Battery voltage": "26.1", "Grid voltage": "230.0"},
+                    }
+                )
+            return _FakeResponse({"code": 200, "success": True, "data": {}})
+
+    monkeypatch.setattr(probe.httpx, "Client", _FakeClient)
+    exit_code = probe.main(
+        [
+            "--username",
+            "demo@example.com",
+            "--password",
+            secret_password,
+            "--pn",
+            "PN-1",
+            "--sn",
+            "SN-1",
+        ]
+    )
+    output = capsys.readouterr().out
+
+    assert exit_code == 0
+    assert calls[:2] == [probe.AUTH_ACTION, probe.DEVICE_LIST_ACTION]
+    assert issued_token not in output
+    assert issued_secret not in output
+    assert secret_password not in output
+
+
+def test_live_mode_surfaces_modern_auth_rejection(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    probe = _load_probe_module()
+    secret_password = "RejectedPassw0rd!"
+
+    class _FakeResponse:
+        def __init__(self, payload: dict[str, object]) -> None:
+            self.status_code = 200
+            self.headers = {"content-type": "application/json"}
+            self._payload = payload
+            self.is_success = True
+
+        def json(self) -> dict[str, object]:
+            return self._payload
+
+    class _FakeClient:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            pass
+
+        def __enter__(self) -> _FakeClient:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def get(self, *args: object, **kwargs: object) -> _FakeResponse:
+            return _FakeResponse(
+                {
+                    "code": 995000,
+                    "success": False,
+                    "errorMessage": "404 NOT_FOUND",
+                    "message": "Server exception(-1-995000), please try again later",
+                    "ms": 1,
+                    "data": None,
+                }
+            )
+
+    monkeypatch.setattr(probe.httpx, "Client", _FakeClient)
+    exit_code = probe.main(
+        [
+            "--username",
+            "demo@example.com",
+            "--password",
+            secret_password,
+            "--pn",
+            "PN-1",
+        ]
+    )
+    output = capsys.readouterr().out
+
+    assert exit_code == 1
+    assert '"event": "error"' in output
+    assert "code=995000" in output
+    assert "success=False" in output
+    assert "404 NOT_FOUND" in output
+    assert secret_password not in output
+    assert "demo@example.com" not in output
+
+
+def test_live_mode_uses_modern_json_post_auth_when_auth_url_set(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    probe = _load_probe_module()
+    secret_password = "WebPortalPassw0rd!"
+    issued_token = "web-opaque-token"
+    issued_secret = "web-signing-secret"
+    auth_url = "https://api.valueclouds.com/ppr/web/dis/account/pub/authSource"
+    calls: list[tuple[str, str]] = []
+
+    class _FakeResponse:
+        def __init__(self, payload: dict[str, object]) -> None:
+            self.status_code = 200
+            self.headers = {"content-type": "application/json"}
+            self.is_success = True
+            self._payload = payload
+
+        def json(self) -> dict[str, object]:
+            return self._payload
+
+    class _FakeClient:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            pass
+
+        def __enter__(self) -> _FakeClient:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def post(
+            self,
+            url: str,
+            *,
+            json: dict[str, object],
+            headers: dict[str, str],
+        ) -> _FakeResponse:
+            calls.append(("POST", url))
+            assert url == auth_url
+            assert headers["i18n"] == "en_US"
+            assert headers["project"] == "DESS"
+            assert headers["Content-Type"] == "application/json"
+            assert json["source"] == 1
+            assert json["usr"] == "demo@example.com"
+            assert json["company-key"] == "test-company-key"
+            assert "sign" in json
+            assert "salt" in json
+            return _FakeResponse(
+                {
+                    "code": 0,
+                    "success": True,
+                    "message": None,
+                    "errorMessage": None,
+                    "data": {
+                        "token": issued_token,
+                        "secret": issued_secret,
+                        "auth": "ignored",
+                    },
+                }
+            )
+
+        def get(
+            self,
+            url: str,
+            *,
+            params: dict[str, str],
+            headers: dict[str, str],
+        ) -> _FakeResponse:
+            action = params["action"]
+            calls.append(("GET", action))
+            assert params["token"] == issued_token
+            if action == probe.DEVICE_LIST_ACTION:
+                return _FakeResponse(
+                    {
+                        "code": 0,
+                        "success": True,
+                        "data": {"list": [{"pn": "PN-1", "sn": "SN-1", "devcode": "DC-1"}]},
+                    }
+                )
+            return _FakeResponse(
+                {
+                    "code": 0,
+                    "success": True,
+                    "data": {"Battery voltage": "26.1", "Grid voltage": "230.0"},
+                }
+            )
+
+    monkeypatch.setattr(probe.httpx, "Client", _FakeClient)
+    exit_code = probe.main(
+        [
+            "--username",
+            "demo@example.com",
+            "--password",
+            secret_password,
+            "--company-key",
+            "test-company-key",
+            "--auth-url",
+            auth_url,
+            "--pn",
+            "PN-1",
+            "--sn",
+            "SN-1",
+        ]
+    )
+    output = capsys.readouterr().out
+
+    assert exit_code == 0
+    assert calls[0] == ("POST", auth_url)
+    assert calls[1] == ("GET", probe.DEVICE_LIST_ACTION)
+    assert issued_token not in output
+    assert issued_secret not in output
+    assert secret_password not in output
+    assert "demo@example.com" not in output
