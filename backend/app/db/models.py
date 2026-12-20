@@ -58,6 +58,7 @@ class Device(Base):
         default=True,
         server_default=true(),
     )
+    preferred_locale: Mapped[str | None] = mapped_column(String(8), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

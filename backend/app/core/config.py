@@ -6,8 +6,10 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal, Self
 
-from pydantic import Field, PostgresDsn, SecretStr, field_validator, model_validator
+from pydantic import AliasChoices, Field, PostgresDsn, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from app.core.locale import normalize_locale
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _BACKEND_ROOT = Path(__file__).resolve().parents[2]
@@ -71,6 +73,11 @@ class Settings(BaseSettings):
     telegram_chat_id: str | None = None
     telegram_enabled_events: str = "grid_lost,grid_restored,low_battery,soc_calibrated"
     telegram_timeout_seconds: float = Field(default=10.0, gt=0.0)
+    alert_locale: str = Field(
+        default="en",
+        validation_alias=AliasChoices("TELEGRAM_ALERT_LOCALE", "ALERT_LOCALE", "alert_locale"),
+        min_length=1,
+    )
 
     @field_validator(
         "smartess_auth_url",
@@ -94,6 +101,13 @@ class Settings(BaseSettings):
     @classmethod
     def _strip_required_text(cls, value: object) -> object:
         return value.strip() if isinstance(value, str) else value
+
+    @field_validator("alert_locale", mode="before")
+    @classmethod
+    def _normalize_alert_locale(cls, value: object) -> object:
+        if isinstance(value, str):
+            return normalize_locale(value)
+        return value
 
     def smartess_credentials(self) -> dict[str, object]:
         """Build provider credentials for SmartESS without exposing them in logs."""

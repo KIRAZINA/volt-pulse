@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from app.api.v1.deps import DbSession, RegistryDep, get_device_or_404
+from app.core.locale import normalize_locale
 from app.db.models import BatteryProfile, Device
 from app.schemas.devices import DeviceCreate, DeviceRead, DeviceUpdate
 
@@ -115,6 +116,8 @@ async def update_device(
     """Update mutable device metadata and active state."""
     device = await get_device_or_404(db, device_id)
     updates = payload.model_dump(exclude_unset=True)
+    if "preferred_locale" in updates and updates["preferred_locale"] is not None:
+        updates["preferred_locale"] = normalize_locale(str(updates["preferred_locale"]))
     if updates:
         for field_name, value in updates.items():
             setattr(device, field_name, value)

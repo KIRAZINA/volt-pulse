@@ -12,11 +12,13 @@ from httpx import AsyncClient
 from pydantic import SecretStr
 
 from app.core.config import Settings
+from app.core.locale import locale_from_accept_language, normalize_locale
 from app.db.models import Device, DeviceEvent
 from app.services.notifications import (
     TelegramNotifier,
     build_telegram_notifier,
     format_event_message,
+    format_test_message,
 )
 
 BASE_TIME = datetime(2025, 4, 1, 8, 30, tzinfo=UTC)
@@ -41,6 +43,7 @@ def _event(
     event_type: str = "grid_lost",
     severity: str = "warning",
     message: str = "Grid power lost; inverter switched to battery mode.",
+    metadata: dict[str, object] | None = None,
 ) -> DeviceEvent:
     return DeviceEvent(
         device_id=None,
@@ -48,6 +51,7 @@ def _event(
         severity=severity,
         message=message,
         timestamp=BASE_TIME,
+        metadata_json=metadata,
     )
 
 
@@ -72,6 +76,7 @@ def _notifier(
     transport: httpx.MockTransport,
     *,
     enabled_events: frozenset[str] | None = None,
+    default_locale: str = "en",
 ) -> TelegramNotifier:
     return TelegramNotifier(
         bot_token=TOKEN,
@@ -82,6 +87,7 @@ def _notifier(
             else frozenset({"grid_lost", "grid_restored", "low_battery", "soc_calibrated"})
         ),
         timeout_seconds=5.0,
+        default_locale=default_locale,
         transport=transport,
     )
 
@@ -181,6 +187,154 @@ def test_format_event_message_labels_known_and_unknown_types() -> None:
     assert unknown.startswith("[INFO] Custom Event")
 
 
+def test_normalize_locale_supports_ukrainian_and_falls_back_to_english() -> None:
+    assert normalize_locale("uk-UA") == "uk"
+    assert normalize_locale("UK_ua") == "uk"
+    assert normalize_locale("en-GB") == "en"
+    assert normalize_locale("de-DE") == "en"
+    assert normalize_locale(None) == "en"
+
+
+def test_locale_from_accept_language_prefers_highest_supported_weight() -> None:
+    assert locale_from_accept_language("uk-UA,en;q=0.8") == "uk"
+    assert locale_from_accept_language("en-US,uk;q=0.9") == "en"
+    assert locale_from_accept_language("de-DE,uk-UA;q=0.5") == "uk"
+    assert locale_from_accept_language("fr-FR,de;q=0.8") == "en"
+    assert locale_from_accept_language(None) == "en"
+
+
+def test_format_test_message_localizes_and_falls_back() -> None:
+    assert "test notification" in format_test_message("en").lower()
+    assert format_test_message("uk-UA") == format_test_message("uk")
+    assert "Telegram" in format_test_message("uk")
+    assert format_test_message("de-DE") == format_test_message("en")
+    assert format_test_message(None) == format_test_message("en")
+
+
+def test_format_event_message_localizes_all_event_types() -> None:
+    device = _device()
+
+    grid_lost = format_event_message(
+        device, _event(event_type="grid_lost", severity="warning"), "uk"
+    )
+    assert grid_lost.startswith("[ПОПЕРЕДЖЕННЯ] Зникло світло")
+    assert "Пристрій: Test Inverter" in grid_lost
+    assert "Час: 2025-04-01 08:30:00 UTC" in grid_lost
+    assert "Інвертор перейшов на живлення від батареї." in grid_lost
+
+    grid_restored = format_event_message(
+        device,
+        _event(
+            event_type="grid_restored",
+            severity="info",
+            message="Grid power restored; inverter left battery mode.",
+        ),
+        "uk",
+    )
+    assert grid_restored.startswith("[ІНФО] Електропостачання відновлено")
+    assert "Інвертор повернувся до режиму мережі." in grid_restored
+
+    low_battery_event = _event(
+        event_type="low_battery",
+        severity="critical",
+        message="Battery state of charge 14.4% is at or below the 20.0% threshold.",
+        metadata={"calc_soc": 14.36, "threshold": 20.0},
+    )
+    low_battery_uk = format_event_message(device, low_battery_event, "uk")
+    assert low_battery_uk.startswith("[КРИТИЧНО] Низький заряд батареї")
+    assert "14.4%" in low_battery_uk
+    assert "20.0%" in low_battery_uk
+
+    low_battery_en = format_event_message(device, low_battery_event, "en")
+    assert "[CRITICAL] Low Battery" in low_battery_en
+    assert "14.4%" in low_battery_en
+    assert "20.0%" in low_battery_en
+
+    calibrated_manual = _event(
+        event_type="soc_calibrated",
+        severity="info",
+        message="Battery state of charge manually calibrated to 57.5%.",
+        metadata={
+            "soc_percent": 57.46,
+            "method": "manual_calibration",
+            "note": "<b>after</b> & check",
+        },
+    )
+    calibrated_uk = format_event_message(device, calibrated_manual, "uk")
+    assert "57.5%" in calibrated_uk
+    assert "Примітка: <b>after</b> & check" in calibrated_uk
+
+    calibrated_en = format_event_message(device, calibrated_manual, "en")
+    assert "57.5%" in calibrated_en
+    assert "Note: <b>after</b> & check" in calibrated_en
+
+    calibrated_full = _event(
+        event_type="soc_calibrated",
+        severity="info",
+        message="Battery state of charge calibrated to 100% at full charge.",
+        metadata={"soc_percent": 100.0, "method": "full_calibration"},
+    )
+    assert "100.0%" in format_event_message(device, calibrated_full, "uk")
+    assert "100.0%" in format_event_message(device, calibrated_full, "en")
+
+
+async def test_telegram_notifier_uses_device_preferred_locale_for_background_alerts() -> None:
+    captured: list[httpx.Request] = []
+    notifier = _notifier(_transport(captured=captured))
+    device = _device()
+    device.preferred_locale = "uk"
+    event = _event(
+        event_type="low_battery",
+        severity="critical",
+        message="Battery state of charge 14.4% is at or below the 20.0% threshold.",
+        metadata={"calc_soc": 14.36, "threshold": 20.0},
+    )
+
+    sent = await notifier.notify_event(device, event)
+
+    assert sent is True
+    body = json_body(captured[0])
+    text = body["text"]
+    assert isinstance(text, str)
+    assert "Низький заряд батареї" in text
+    assert "14.4%" in text
+    assert "parse_mode" not in body
+
+
+async def test_telegram_notifier_uses_default_locale_when_device_has_none() -> None:
+    captured: list[httpx.Request] = []
+    notifier = _notifier(_transport(captured=captured), default_locale="uk")
+
+    sent = await notifier.notify_event(_device(), _event(event_type="grid_lost"))
+
+    assert sent is True
+    text = json_body(captured[0])["text"]
+    assert isinstance(text, str)
+    assert "Зникло світло" in text
+
+
+def test_alert_locale_setting_normalizes_values_and_reads_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert Settings(alert_locale="uk-UA").alert_locale == "uk"
+    assert Settings(alert_locale="de-DE").alert_locale == "en"
+
+    monkeypatch.setenv("TELEGRAM_ALERT_LOCALE", "uk-UA")
+    settings = Settings(_env_file=None)
+
+    assert settings.alert_locale == "uk"
+    notifier = build_telegram_notifier(
+        Settings(
+            _env_file=None,
+            telegram_alerts_enabled=True,
+            telegram_bot_token=SecretStr(TOKEN),
+            telegram_chat_id=CHAT_ID,
+            alert_locale=settings.alert_locale,
+        )
+    )
+    assert notifier is not None
+
+
 def test_build_telegram_notifier_returns_none_when_disabled_or_unconfigured() -> None:
     disabled = Settings(
         telegram_alerts_enabled=False,
@@ -264,6 +418,60 @@ async def test_notifications_test_endpoint_returns_200_on_success(
 
     assert response.status_code == 200
     assert response.json() == {"sent": True, "channel": "telegram"}
+
+
+async def test_notifications_test_endpoint_accepts_explicit_locale(
+    app: FastAPI,
+    client: AsyncClient,
+) -> None:
+    captured: list[httpx.Request] = []
+    app.state.notifier = _notifier(_transport(captured=captured))
+
+    response = await client.post(
+        "/api/v1/notifications/test?locale=uk-UA",
+        headers={"Accept-Language": "en-US"},
+    )
+
+    assert response.status_code == 200
+    text = json_body(captured[0])["text"]
+    assert isinstance(text, str)
+    assert "Тестове сповіщення" in text
+
+
+async def test_notifications_test_endpoint_uses_accept_language_header(
+    app: FastAPI,
+    client: AsyncClient,
+) -> None:
+    captured: list[httpx.Request] = []
+    app.state.notifier = _notifier(_transport(captured=captured))
+
+    response = await client.post(
+        "/api/v1/notifications/test",
+        headers={"Accept-Language": "uk-UA,en;q=0.8"},
+    )
+
+    assert response.status_code == 200
+    text = json_body(captured[0])["text"]
+    assert isinstance(text, str)
+    assert "Тестове сповіщення" in text
+
+
+async def test_notifications_test_endpoint_falls_back_for_unsupported_locale(
+    app: FastAPI,
+    client: AsyncClient,
+) -> None:
+    captured: list[httpx.Request] = []
+    app.state.notifier = _notifier(_transport(captured=captured))
+
+    response = await client.post(
+        "/api/v1/notifications/test?locale=fr-FR",
+        headers={"Accept-Language": "de-DE"},
+    )
+
+    assert response.status_code == 200
+    text = json_body(captured[0])["text"]
+    assert isinstance(text, str)
+    assert "test notification" in text.lower()
 
 
 async def test_notifications_test_endpoint_returns_502_without_leaking_token(

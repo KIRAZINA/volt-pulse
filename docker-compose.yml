@@ -47,6 +47,7 @@ services:
       TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
       TELEGRAM_ENABLED_EVENTS: ${TELEGRAM_ENABLED_EVENTS:-grid_lost,grid_restored,low_battery,soc_calibrated}
       TELEGRAM_TIMEOUT_SECONDS: ${TELEGRAM_TIMEOUT_SECONDS:-10}
+      TELEGRAM_ALERT_LOCALE: ${TELEGRAM_ALERT_LOCALE:-en}
     ports:
       - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
     depends_on:

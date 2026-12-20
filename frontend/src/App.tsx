@@ -17,6 +17,7 @@ import {
   pollDevice,
   recalculateDeviceTelemetry,
   updateBatteryProfile,
+  updateDevice,
 } from './api/client'
 import type {
   BatteryProfileResponse,
@@ -39,6 +40,7 @@ import { KpiGrid } from './components/KpiGrid'
 import { ProfileDrawer } from './components/ProfileDrawer'
 import { ProfileSummary } from './components/ProfileSummary'
 import { TELEMETRY_RANGES, TelemetryCharts } from './components/TelemetryCharts'
+import { detectAlertLocale } from './lib/locale'
 
 const EVENTS_LIMIT = 50
 const DEFAULT_RANGE: TelemetryRangeKey = '24h'
@@ -93,6 +95,7 @@ export default function App() {
   const [devicesLoading, setDevicesLoading] = useState(true)
   const [devicesError, setDevicesError] = useState<string | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(() => readStoredDeviceId())
+  const alertLocale = detectAlertLocale()
 
   const [latest, setLatest] = useState<LatestTelemetryResponse | null>(null)
   const [history, setHistory] = useState<TelemetrySample[]>([])
@@ -277,6 +280,34 @@ export default function App() {
     void checkHealth()
     void loadDevices()
   }, [checkHealth, loadDevices])
+
+  // Keep the backend's per-device alert locale aligned with the browser UI locale.
+  useEffect(() => {
+    const stale = devices.filter((device) => device.preferred_locale !== alertLocale)
+    if (stale.length === 0) {
+      return
+    }
+    let cancelled = false
+    void Promise.allSettled(
+      stale.map((device) => updateDevice(device.id, { preferred_locale: alertLocale })),
+    ).then((results) => {
+      if (cancelled) {
+        return
+      }
+      const updated = new Map<string, Device>()
+      results.forEach((result, index) => {
+        if (result.status === 'fulfilled') {
+          updated.set(stale[index].id, result.value)
+        }
+      })
+      if (updated.size > 0) {
+        setDevices((current) => current.map((device) => updated.get(device.id) ?? device))
+      }
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [devices, alertLocale])
 
   // Reset per-device state and fetch fresh data whenever the selected device changes.
   useEffect(() => {

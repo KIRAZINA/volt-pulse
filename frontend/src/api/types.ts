@@ -29,6 +29,7 @@ export interface Device {
   model: string | null
   serial_number: string | null
   is_active: boolean
+  preferred_locale: string | null
   created_at: string
   updated_at: string
 }
@@ -47,6 +48,7 @@ export interface DeviceUpdate {
   model?: string | null
   serial_number?: string | null
   is_active?: boolean
+  preferred_locale?: string | null
 }
 
 export interface ResolvedBatteryProfile {

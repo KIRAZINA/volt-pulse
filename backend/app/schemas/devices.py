@@ -31,6 +31,7 @@ class DeviceUpdate(BaseModel):
     model: str | None = Field(default=None, max_length=128)
     serial_number: str | None = Field(default=None, max_length=128)
     is_active: bool | None = None
+    preferred_locale: str | None = Field(default=None, max_length=16)
 
     @model_validator(mode="after")
     def _reject_null_for_non_nullable_fields(self) -> Self:
@@ -52,5 +53,6 @@ class DeviceRead(BaseModel):
     model: str | None
     serial_number: str | None
     is_active: bool
+    preferred_locale: str | None
     created_at: datetime
     updated_at: datetime

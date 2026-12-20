@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict
 
+from app.core.locale import locale_from_accept_language, normalize_locale
 from app.services.notifications import EventNotifier
 
 router = APIRouter(tags=["notifications"])
@@ -34,8 +35,15 @@ class NotificationTestResponse(BaseModel):
         },
     },
 )
-async def send_test_notification(request: Request) -> NotificationTestResponse:
-    """Send a test message through the configured notifier."""
+async def send_test_notification(
+    request: Request,
+    locale: str | None = Query(default=None),
+) -> NotificationTestResponse:
+    """Send a test message through the configured notifier.
+
+    An explicit ``locale`` query parameter takes precedence over the request's
+    ``Accept-Language`` header. Unsupported locales fall back to English.
+    """
     notifier: EventNotifier | None = getattr(request.app.state, "notifier", None)
     if notifier is None:
         raise HTTPException(
@@ -46,8 +54,15 @@ async def send_test_notification(request: Request) -> NotificationTestResponse:
             ),
         )
 
+    accept_language = request.headers.get("accept-language")
+    if locale is not None and locale.strip():
+        resolved_locale: str | None = normalize_locale(locale)
+    elif accept_language and accept_language.strip():
+        resolved_locale = locale_from_accept_language(accept_language)
+    else:
+        resolved_locale = None
     try:
-        sent = await notifier.send_test_message()
+        sent = await notifier.send_test_message(resolved_locale)
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,

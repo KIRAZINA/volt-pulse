@@ -258,6 +258,31 @@ async def test_device_missing_returns_404_for_get_patch_and_delete(
     assert delete_response.status_code == 404
 
 
+async def test_device_update_persists_normalized_alert_locale(
+    client: AsyncClient,
+    fake_db: FakeDatabase,
+) -> None:
+    created = await _create_device(client, external_device_id="dev-locale")
+    assert created["preferred_locale"] is None
+    device_id = UUID(str(created["id"]))
+
+    patched = await client.patch(
+        f"/api/v1/devices/{device_id}",
+        json={"preferred_locale": "uk-UA"},
+    )
+
+    assert patched.status_code == 200
+    assert patched.json()["preferred_locale"] == "uk"
+    assert fake_db.state.devices[0].preferred_locale == "uk"
+
+    unsupported = await client.patch(
+        f"/api/v1/devices/{device_id}",
+        json={"preferred_locale": "de-DE"},
+    )
+    assert unsupported.status_code == 200
+    assert unsupported.json()["preferred_locale"] == "en"
+
+
 async def test_device_update_validation_rejects_null_name(
     client: AsyncClient,
     fake_db: FakeDatabase,

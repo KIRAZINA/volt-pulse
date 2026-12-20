@@ -346,8 +346,11 @@ export function recalculateDeviceTelemetry(
   )
 }
 
-export function sendTestNotification(): Promise<TestNotificationResponse> {
-  return request<TestNotificationResponse>('/notifications/test', { method: 'POST' })
+export function sendTestNotification(
+  locale?: 'en' | 'uk',
+): Promise<TestNotificationResponse> {
+  const query = locale ? `?${new URLSearchParams({ locale }).toString()}` : ''
+  return request<TestNotificationResponse>(`/notifications/test${query}`, { method: 'POST' })
 }
 
 export { DEFAULT_LATEST_EMPTY }

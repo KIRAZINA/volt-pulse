@@ -13,6 +13,7 @@ import {
 import { getErrorMessage, sendTestNotification } from '../api/client'
 import type { DeviceEvent } from '../api/types'
 import { eventTypeLabel, formatTimestamp, severityLabel } from '../lib/format'
+import { detectAlertLocale } from '../lib/locale'
 
 interface EventsPanelProps {
   events: DeviceEvent[]
@@ -48,7 +49,7 @@ export function EventsPanel({ events, error, onRetry }: EventsPanelProps) {
     setTestMessage(null)
     setTestError(null)
     try {
-      const result = await sendTestNotification()
+      const result = await sendTestNotification(detectAlertLocale())
       setTestMessage(
         result.sent
           ? `Test alert sent via ${result.channel}`
