@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
+from itertools import pairwise
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -252,3 +253,51 @@ def test_grid_voltage_stats_ignore_outage_zero_readings() -> None:
     assert report.summary.grid_voltage_min == pytest.approx(228.0)
     assert report.summary.grid_voltage_max == pytest.approx(230.0)
     assert report.summary.grid_voltage_avg == pytest.approx(229.0)
+
+
+def test_font_renders_ukrainian_glyphs() -> None:
+    from app.services.chart_render import CYRILLIC_PROBE, _load_font, font_supports_cyrillic
+
+    font = _load_font(24)
+
+    assert font_supports_cyrillic(font), (
+        f"Loaded font {font!r} cannot render Ukrainian text {CYRILLIC_PROBE!r}; "
+        "install fonts-dejavu-core or point _FONT_CANDIDATES at a Cyrillic font."
+    )
+
+
+def test_font_check_rejects_latin_only_font() -> None:
+    from PIL import ImageFont
+
+    from app.services.chart_render import font_supports_cyrillic
+
+    # Pillow's built-in default is Latin-only; the check must catch it so a
+    # regression back to tofu boxes fails the suite.
+    assert font_supports_cyrillic(ImageFont.load_default(24)) is False
+
+
+def test_voltage_axis_max_clamps_all_zero_outage_day() -> None:
+    from app.services.chart_render import VOLTAGE_AXIS_DEFAULT_MAX, _voltage_axis_max
+
+    zero_day = [(_day_start_utc(), 0.0), (_day_start_utc(), 0.0)]
+    assert _voltage_axis_max(zero_day) == VOLTAGE_AXIS_DEFAULT_MAX
+    assert _voltage_axis_max([(_day_start_utc(), None)]) == VOLTAGE_AXIS_DEFAULT_MAX
+    assert _voltage_axis_max([]) == VOLTAGE_AXIS_DEFAULT_MAX
+
+
+def test_voltage_axis_max_uses_nice_scale_for_normal_readings() -> None:
+    from app.services.chart_render import _voltage_axis_max
+
+    # A normal 218-236 V day should scale to 250 V, not the 260 V fallback.
+    assert _voltage_axis_max([(_day_start_utc(), 218.0), (_day_start_utc(), 236.0)]) == 250.0
+
+
+def test_voltage_axis_ticks_are_distinct_for_all_zero_day() -> None:
+    from app.services.chart_render import _voltage_axis_max
+
+    axis_max = _voltage_axis_max([(_day_start_utc(), 0.0), (_day_start_utc(), 0.0)])
+    ticks = [axis_max * step / 4.0 for step in range(5)]
+
+    assert ticks == [0.0, 65.0, 130.0, 195.0, 260.0]
+    assert len(set(ticks)) == 5
+    assert all(later > earlier for earlier, later in pairwise(ticks))

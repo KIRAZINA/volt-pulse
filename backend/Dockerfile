@@ -11,6 +11,12 @@ WORKDIR /app
 
 RUN pip install --no-cache-dir "uv>=0.8,<1.0"
 
+# DejaVu Sans carries full Cyrillic/Ukrainian coverage; the chart renderer
+# loads it explicitly so Ukrainian labels never fall back to tofu boxes.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends fonts-dejavu-core \
+    && rm -rf /var/lib/apt/lists/*
+
 # Install runtime dependencies first so source edits do not invalidate this layer.
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project

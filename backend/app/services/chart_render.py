@@ -25,6 +25,13 @@ MARGIN_TOP = 64
 MARGIN_BOTTOM = 56
 PANEL_GAP = 64
 
+# Grid-voltage axis fallback: a nominal 230 V grid reads cleanly on a 0-260 V
+# scale, and a full-outage day (all zeros) still gets distinct tick labels.
+VOLTAGE_AXIS_DEFAULT_MAX = 260.0
+# Below this peak-to-peak span the axis is treated as collapsed. A real grid
+# day fluctuates by tens of volts; only a flat/zero reading falls under this.
+VOLTAGE_AXIS_MIN_SPAN = 5.0
+
 # Dark engineering palette, matching the dashboard.
 BACKGROUND = (6, 11, 20)
 PANEL_BG = (13, 24, 41)
@@ -68,18 +75,27 @@ _STRINGS: dict[str, dict[str, str]] = {
     },
 }
 
+# DejaVu Sans has full Cyrillic/Ukrainian coverage. It is installed in the
+# container via ``fonts-dejavu-core``; the other paths cover local dev on
+# macOS/Windows. Pillow's built-in default (Aileron) is Latin-only and renders
+# Ukrainian text as tofu boxes, so it is a last resort only.
 _FONT_CANDIDATES: tuple[str, ...] = (
-    "DejaVuSans.ttf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
     "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "DejaVuSans.ttf",
     "C:/Windows/Fonts/segoeui.ttf",
     "C:/Windows/Fonts/arial.ttf",
     "/System/Library/Fonts/Supplemental/Arial.ttf",
 )
 
+# Ukrainian letters that a Latin-only font cannot draw. Used to verify the
+# loaded font actually has the glyphs instead of silently drawing tofu.
+CYRILLIC_PROBE = "Зїієґ"
+
 
 def _load_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    """Load a Unicode-capable font, falling back to Pillow's default."""
+    """Load a Cyrillic-capable font, falling back to Pillow's default."""
     for candidate in _FONT_CANDIDATES:
         if Path(candidate).exists():
             try:
@@ -92,6 +108,33 @@ def _load_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
         return ImageFont.load_default()
 
 
+# A private-use codepoint no normal font defines, so it always renders as the
+# font's "missing glyph" box. Comparing against it detects tofu reliably.
+_MISSING_GLYPH_PROBE = "\ue000"
+
+
+def _glyph_signature(
+    font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
+    char: str,
+) -> tuple[tuple[int, int], bytes]:
+    mask = font.getmask(char)
+    return (mask.size, bytes(mask))
+
+
+def font_supports_cyrillic(font: ImageFont.FreeTypeFont | ImageFont.ImageFont) -> bool:
+    """Return whether ``font`` has real glyphs for Ukrainian letters.
+
+    A missing glyph still produces a non-empty bounding box (the tofu box), so
+    presence is checked by comparing each letter's raster against the font's
+    missing-glyph raster rather than by bbox size alone.
+    """
+    try:
+        missing = _glyph_signature(font, _MISSING_GLYPH_PROBE)
+        return all(_glyph_signature(font, char) != missing for char in CYRILLIC_PROBE)
+    except Exception:
+        return False
+
+
 def _strings(locale: str | None) -> dict[str, str]:
     return _STRINGS[normalize_locale(locale)]
 
@@ -99,6 +142,23 @@ def _strings(locale: str | None) -> dict[str, str]:
 def _local_hour(timestamp: datetime, tz: ZoneInfo) -> float:
     local = timestamp.astimezone(tz)
     return local.hour + local.minute / 60.0 + local.second / 3600.0
+
+
+def _voltage_axis_max(voltages: list[tuple[datetime, float | None]]) -> float:
+    """Pick a readable grid-voltage axis maximum.
+
+    A full outage day reports ``0 V`` throughout, which would otherwise collapse
+    the axis to ``0, 0, 0, 1, 1``. Clamp to the nominal 260 V scale whenever the
+    observed span is too small to produce distinct tick labels.
+    """
+    values = [v for _, v in voltages if v is not None]
+    if not values:
+        return VOLTAGE_AXIS_DEFAULT_MAX
+    peak = max(values)
+    span = peak - min(values)
+    if peak <= 0.0 or span < VOLTAGE_AXIS_MIN_SPAN:
+        return VOLTAGE_AXIS_DEFAULT_MAX
+    return _nice_max(peak)
 
 
 def _nice_max(value: float) -> float:
@@ -231,7 +291,7 @@ def render_daily_png(report: DailyReport, locale: str | None = None) -> bytes:
     _draw_legend(draw, plot_right - 240, top_panel[3] + PANEL_GAP - 4, small_font, strings)
 
     voltages = [(p.timestamp, p.grid_voltage) for p in points if p.grid_voltage is not None]
-    bottom_max = _nice_max(max((v for _, v in voltages), default=250.0))
+    bottom_max = _voltage_axis_max(voltages)
     _draw_axes(draw, bottom_panel, bottom_max, strings["unit_volts"], label_font)
 
     # Shade the grid-on / grid-off bands across the whole 24 h panel.
