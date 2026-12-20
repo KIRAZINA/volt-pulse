@@ -1195,3 +1195,122 @@ async def test_device_diagnostics_returns_schema_for_multiple_samples(
     assert body["soc_comparison"]["coulomb_soc"] == pytest.approx(69.9)
     assert body["health"]["soh_percent"] is None
     assert body["health"]["soh_status"] == "insufficient_discharge_data"
+
+
+async def test_daily_telemetry_returns_series_and_summary(
+    client: AsyncClient,
+    fake_db: FakeDatabase,
+) -> None:
+    device = await _create_device(client, external_device_id="daily-series")
+    device_id = UUID(str(device["id"]))
+    # 2026-12-20 local Kyiv day starts at 22:00 UTC on the 19th.
+    day_start = datetime(2026, 12, 19, 22, 0, tzinfo=UTC)
+    _seed_sample(
+        fake_db,
+        sample_id=1,
+        device_id=device_id,
+        timestamp=day_start,
+        voltage=25.0,
+        current=-8.0,
+        calc_soc=80.0,
+    )
+    _seed_sample(
+        fake_db,
+        sample_id=2,
+        device_id=device_id,
+        timestamp=day_start + timedelta(hours=1),
+        voltage=25.0,
+        current=-8.0,
+        calc_soc=79.0,
+    )
+
+    response = await client.get(
+        f"/api/v1/devices/{device_id}/telemetry/daily",
+        params={"date": "2026-12-20", "tz": "Europe/Kyiv"},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["day"] == "2026-12-20"
+    assert body["timezone"] == "Europe/Kyiv"
+    assert body["sample_count"] == 2
+    assert len(body["points"]) == 2
+    assert body["points"][0]["consumption_source"] == "estimated_battery_power"
+    # Seeded samples are battery-mode with no grid voltage, so the grid is off.
+    assert body["points"][0]["grid_present"] is False
+    assert body["summary"]["outage_count"] == 1
+
+
+async def test_daily_telemetry_returns_404_for_unknown_device(
+    client: AsyncClient,
+    fake_db: FakeDatabase,
+) -> None:
+    missing_id = "00000000-0000-0000-0000-000000000bbb"
+    response = await client.get(f"/api/v1/devices/{missing_id}/telemetry/daily")
+
+    assert response.status_code == 404
+
+
+async def test_daily_telemetry_estimates_battery_power_when_load_watts_missing(
+    client: AsyncClient,
+    fake_db: FakeDatabase,
+) -> None:
+    device = await _create_device(client, external_device_id="daily-estimated")
+    device_id = UUID(str(device["id"]))
+    day_start = datetime(2026, 12, 19, 22, 0, tzinfo=UTC)
+    _seed_sample(
+        fake_db,
+        sample_id=1,
+        device_id=device_id,
+        timestamp=day_start,
+        voltage=25.0,
+        current=-8.0,
+        calc_soc=80.0,
+    )
+
+    response = await client.get(
+        f"/api/v1/devices/{device_id}/telemetry/daily",
+        params={"date": "2026-12-20", "tz": "Europe/Kyiv"},
+    )
+
+    assert response.status_code == 200
+    point = response.json()["points"][0]
+    assert point["consumption_source"] == "estimated_battery_power"
+    assert point["consumption_watts"] == pytest.approx(200.0)
+
+
+async def test_daily_chart_png_returns_png_bytes(
+    client: AsyncClient,
+    fake_db: FakeDatabase,
+) -> None:
+    device = await _create_device(client, external_device_id="daily-chart")
+    device_id = UUID(str(device["id"]))
+    day_start = datetime(2026, 12, 19, 22, 0, tzinfo=UTC)
+    _seed_sample(
+        fake_db,
+        sample_id=1,
+        device_id=device_id,
+        timestamp=day_start,
+        voltage=25.0,
+        current=-8.0,
+        calc_soc=80.0,
+    )
+
+    response = await client.get(
+        f"/api/v1/devices/{device_id}/charts/daily.png",
+        params={"date": "2026-12-20", "tz": "Europe/Kyiv", "locale": "uk"},
+    )
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "image/png"
+    assert response.content[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+async def test_daily_chart_png_returns_404_for_unknown_device(
+    client: AsyncClient,
+    fake_db: FakeDatabase,
+) -> None:
+    missing_id = "00000000-0000-0000-0000-000000000ccc"
+    response = await client.get(f"/api/v1/devices/{missing_id}/charts/daily.png")
+
+    assert response.status_code == 404

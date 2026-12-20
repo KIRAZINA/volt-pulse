@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime
+from uuid import UUID
 
 import httpx
 import pytest
@@ -12,14 +14,87 @@ from httpx import AsyncClient
 from pydantic import SecretStr
 
 from app.core.config import Settings
+from app.core.db import get_db
 from app.core.locale import locale_from_accept_language, normalize_locale
-from app.db.models import Device, DeviceEvent
+from app.db.models import Device, DeviceEvent, TelemetrySample
 from app.services.notifications import (
     TelegramNotifier,
     build_telegram_notifier,
     format_event_message,
     format_test_message,
 )
+from tests.fakes import FakeAsyncSession, FakeDatabase
+
+
+@pytest.fixture
+def fake_db(app: FastAPI) -> Iterator[FakeDatabase]:
+    """Override ``get_db`` with a fresh in-memory fake session per request."""
+    database = FakeDatabase()
+
+    async def _override_get_db() -> AsyncIterator[FakeAsyncSession]:
+        session = database.new_session()
+        try:
+            yield session
+        finally:
+            session.closed = True
+
+    app.dependency_overrides[get_db] = _override_get_db
+    yield database
+    app.dependency_overrides.clear()
+
+
+async def _create_device(
+    client: AsyncClient,
+    *,
+    external_device_id: str = "dev-001",
+) -> dict[str, object]:
+    response = await client.post(
+        "/api/v1/devices",
+        json={
+            "provider": "mock",
+            "external_device_id": external_device_id,
+            "name": "Test Inverter",
+            "model": "VP-TEST",
+            "serial_number": "SN-001",
+        },
+    )
+    assert response.status_code == 201, response.text
+    payload: dict[str, object] = response.json()
+    return payload
+
+
+def _seed_sample(
+    database: FakeDatabase,
+    *,
+    sample_id: int,
+    device_id: UUID,
+    timestamp: datetime,
+) -> TelemetrySample:
+    sample = TelemetrySample(
+        id=sample_id,
+        device_id=device_id,
+        timestamp=timestamp,
+        is_online=True,
+        grid_voltage=None,
+        grid_frequency=None,
+        load_watts=None,
+        load_percent=None,
+        pv_voltage=None,
+        pv_watts=None,
+        battery_voltage=25.0,
+        battery_current=-8.0,
+        battery_power=-200.0,
+        raw_soc=50.0,
+        temperature=25.0,
+        mode="battery",
+        calc_soc=50.0,
+        soc_method="ocv_init",
+        raw_payload={"seed": sample_id},
+    )
+    database.state.telemetry_samples.append(sample)
+    database.state.next_telemetry_id = max(database.state.next_telemetry_id, sample_id + 1)
+    return sample
+
 
 BASE_TIME = datetime(2025, 4, 1, 8, 30, tzinfo=UTC)
 TOKEN = "123456:TEST-TOKEN-NOT-REAL"
@@ -484,3 +559,183 @@ async def test_notifications_test_endpoint_returns_502_without_leaking_token(
 
     assert response.status_code == 502
     assert TOKEN not in response.text
+
+
+async def test_telegram_notifier_send_photo_uses_multipart_sendphoto() -> None:
+    captured: list[httpx.Request] = []
+    notifier = _notifier(_transport(captured=captured))
+
+    sent = await notifier.send_photo(b"\x89PNG\r\n\x1a\nfake", "caption text")
+
+    assert sent is True
+    assert len(captured) == 1
+    request = captured[0]
+    assert str(request.url) == f"https://api.telegram.org/bot{TOKEN}/sendPhoto"
+    assert request.headers["content-type"].startswith("multipart/form-data")
+    body = request.content
+    assert b'name="chat_id"' in body
+    assert CHAT_ID.encode() in body
+    assert b'name="photo"' in body
+    assert b"caption text" in body
+
+
+async def test_telegram_notifier_send_photo_handles_http_error(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.WARNING)
+    notifier = _notifier(_transport(status_code=500, payload={"ok": False}))
+
+    sent = await notifier.send_photo(b"\x89PNG\r\n\x1a\nfake", "caption")
+
+    assert sent is False
+    assert TOKEN not in caplog.text
+
+
+async def test_daily_charts_endpoint_sends_photo(
+    app: FastAPI,
+    client: AsyncClient,
+    fake_db: FakeDatabase,
+) -> None:
+    captured: list[httpx.Request] = []
+    app.state.notifier = _notifier(_transport(captured=captured))
+    device = await _create_device(client, external_device_id="daily-photo")
+    device_id = UUID(str(device["id"]))
+    day_start = datetime(2026, 12, 19, 22, 0, tzinfo=UTC)
+    _seed_sample(fake_db, sample_id=1, device_id=device_id, timestamp=day_start)
+
+    response = await client.post(
+        f"/api/v1/devices/{device_id}/notifications/daily-charts",
+        params={"date": "2026-12-20", "tz": "Europe/Kyiv", "locale": "uk"},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["sent"] is True
+    assert body["channel"] == "telegram"
+    assert body["mode"] == "photo"
+    assert len(captured) == 1
+    assert "/sendPhoto" in str(captured[0].url)
+
+
+async def test_daily_charts_endpoint_returns_400_when_unconfigured(
+    app: FastAPI,
+    client: AsyncClient,
+    fake_db: FakeDatabase,
+) -> None:
+    app.state.notifier = None
+    device = await _create_device(client, external_device_id="daily-unconfigured")
+
+    response = await client.post(f"/api/v1/devices/{device['id']}/notifications/daily-charts")
+
+    assert response.status_code == 400
+
+
+async def test_daily_charts_endpoint_falls_back_to_text_when_photo_fails(
+    app: FastAPI,
+    client: AsyncClient,
+    fake_db: FakeDatabase,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: list[httpx.Request] = []
+    app.state.notifier = _notifier(_transport(captured=captured))
+    device = await _create_device(client, external_device_id="daily-fallback")
+    device_id = UUID(str(device["id"]))
+    day_start = datetime(2026, 12, 19, 22, 0, tzinfo=UTC)
+    _seed_sample(fake_db, sample_id=1, device_id=device_id, timestamp=day_start)
+
+    from app.services import daily_delivery
+
+    def _boom(*args: object, **kwargs: object) -> bytes:
+        raise RuntimeError("render failed")
+
+    monkeypatch.setattr(daily_delivery, "render_daily_png", _boom)
+
+    response = await client.post(
+        f"/api/v1/devices/{device_id}/notifications/daily-charts",
+        params={"date": "2026-12-20", "tz": "Europe/Kyiv"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["mode"] == "text_fallback"
+    assert len(captured) == 1
+    assert "/sendMessage" in str(captured[0].url)
+
+
+def _bot_update(chat_id: str, text: str, update_id: int = 1) -> dict[str, object]:
+    return {
+        "update_id": update_id,
+        "message": {
+            "message_id": update_id,
+            "chat": {"id": chat_id},
+            "text": text,
+        },
+    }
+
+
+async def test_bot_ignores_unauthorized_chat_id() -> None:
+    from app.services.telegram_bot import TelegramBotCommandPoller
+
+    sent: list[str] = []
+
+    async def _send_daily(locale: str | None = None) -> bool:
+        sent.append("daily")
+        return True
+
+    settings = Settings(
+        telegram_alerts_enabled=True,
+        telegram_bot_token=SecretStr(TOKEN),
+        telegram_chat_id=CHAT_ID,
+    )
+    notifier = _notifier(_transport())
+    poller = TelegramBotCommandPoller(
+        notifier=notifier,
+        chat_id=CHAT_ID,
+        settings=settings,
+        send_daily_chart=_send_daily,
+    )
+
+    await poller._handle_update(_bot_update("999999", "/today"))
+
+    assert sent == []
+
+
+async def test_bot_answers_help_and_today_for_configured_chat() -> None:
+    from app.services.telegram_bot import TelegramBotCommandPoller
+
+    captured: list[httpx.Request] = []
+    sent_daily: list[str | None] = []
+
+    async def _send_daily(locale: str | None = None) -> bool:
+        sent_daily.append(locale)
+        return True
+
+    settings = Settings(
+        telegram_alerts_enabled=True,
+        telegram_bot_token=SecretStr(TOKEN),
+        telegram_chat_id=CHAT_ID,
+        alert_locale="uk",
+    )
+    notifier = _notifier(_transport(captured=captured))
+    poller = TelegramBotCommandPoller(
+        notifier=notifier,
+        chat_id=CHAT_ID,
+        settings=settings,
+        send_daily_chart=_send_daily,
+    )
+
+    await poller._handle_update(_bot_update(CHAT_ID, "/help"))
+    await poller._handle_update(_bot_update(CHAT_ID, "/today"))
+
+    assert len(captured) == 1
+    assert "/sendMessage" in str(captured[0].url)
+    assert sent_daily == ["uk"]
+
+
+async def test_parse_command_handles_bot_suffix_and_plain_text() -> None:
+    from app.services.telegram_bot import parse_command
+
+    assert parse_command("/today") == "/today"
+    assert parse_command("/today@volt_pulse_bot") == "/today"
+    assert parse_command("/HELP") == "/help"
+    assert parse_command("hello") is None
+    assert parse_command(None) is None

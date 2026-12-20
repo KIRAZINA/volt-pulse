@@ -367,6 +367,9 @@ curl -X POST http://127.0.0.1:8000/api/v1/devices \
 | `POST` | `/devices/{device_id}/soc/calibrate` | Anchor the latest sample at a manual SoC (`0..100`) and emit `soc_calibrated` |
 | `POST` | `/devices/{device_id}/telemetry/recalculate` | Replay stored samples with the current profile, preserving `manual_calibration` anchors |
 | `GET` | `/devices/{device_id}/diagnostics` | Derived multi-SoC confidence and battery-health metrics; query `days` (default `30`, range `1..365`) and `limit` (default `5000`, range `10..20000`) |
+| `GET` | `/devices/{device_id}/telemetry/daily` | One local day of consumption and grid data plus summary; query `date` (default today), `tz` (default `Europe/Kyiv`) |
+| `GET` | `/devices/{device_id}/charts/daily.png` | Server-rendered dark-theme PNG of the daily chart; query `date`, `tz`, `locale` (`en`/`uk`) |
+| `POST` | `/devices/{device_id}/notifications/daily-charts` | Send the daily chart to Telegram as an inline photo (`sendPhoto`), with a text-only fallback if rendering fails |
 | `GET` | `/devices/{device_id}/events` | Device events, newest first; query `limit` (default `50`, max `500`) |
 | `POST` | `/notifications/test` | Send a test Telegram notification; `400` if unconfigured, `502` on provider failure |
 
@@ -374,6 +377,9 @@ curl -X POST http://127.0.0.1:8000/api/v1/devices \
 - `from_ts` and `to_ts` must include a timezone offset (for example `2025-03-01T12:00:00Z`); naive timestamps return `422`.
 - `GET /devices/{device_id}/diagnostics` is read-only and derives results from stored telemetry and the resolved battery profile; it does not add or modify database state. Confidence compares available Coulomb, watt-hour, IR-compensated OCV, and inverter SoC estimates: `high` requires at least two methods, spread `<=8%`, and calibration within 48 hours; `medium` applies for spread `<=15%` or calibration within seven days; `low` indicates spread `>15%`, no calibration in the selected window, or fewer than two samples. SoH is reported only when a continuous discharge covers at least 25 percentage points of SoC; otherwise it is `null` with `insufficient_discharge_data`. Cycle, resistance, and capacity estimates describe the combined bank and cannot diagnose individual cells without per-cell BMS data.
 - `GET /telemetry/export` returns `text/csv; charset=utf-8` with `Content-Disposition: attachment; filename="volt-pulse-{external_id}-{range_tag}.csv"`. Rows are ordered ascending by timestamp for spreadsheet/chart import. Columns: `timestamp`, `is_online`, `mode`, `battery_voltage`, `battery_current`, `battery_power`, `raw_soc`, `calc_soc`, `soc_method`, `grid_voltage`, `grid_frequency`, `load_watts`, `load_percent`, `pv_voltage`, `pv_watts`, `temperature`. The `range_tag` is derived from the `from_ts`/`to_ts` span (`1h`, `6h`, `24h`, `7d`, `custom`, or `all` when `from_ts` is omitted). Returns `404` for an unknown device.
+- `GET /telemetry/daily` aggregates one local calendar day (default today in `Europe/Kyiv`) into a `points` series plus `summary`. Each point carries `grid_voltage`, `grid_present` (`grid_voltage > 50` or `mode == "grid"`), `grid_state`, and consumption with an explicit `consumption_source`: `measured` when `load_watts` is present, `estimated_battery_power` (`abs(battery_current) * battery_voltage`) for battery-mode samples without `load_watts`, `load_percent` when only a percentage is available, or `none`. The summary reports uptime/outage minutes, outage count, grid-voltage min/avg/max (computed only while the grid is present, so outage `0 V` readings do not skew it), and peak/avg consumption. Segments longer than one hour apart are not integrated, so durations are approximate for sparse polling.
+- `GET /charts/daily.png` renders the same report with Pillow (no browser or matplotlib) as a `1200×720` dark-theme PNG: consumption on top and grid voltage with shaded grid-on/grid-off bands below. Titles and labels are localized in `en` or `uk`.
+- `POST /notifications/daily-charts` uploads the PNG to Telegram via `sendPhoto` (multipart) so it appears inline as an image, not a document, with a localized caption summarizing outages, grid voltage, and consumption. If rendering fails or Telegram refuses the image, it falls back to a text-only summary and reports `mode: "text_fallback"`.
 - `POST /poll` returns `502` if the registered provider fails to authenticate or fetch telemetry; persistence errors propagate as server errors and the request transaction rolls back.
 - Event types emitted by the ingestion service when compared with the previous sample:
   - `grid_lost` (`warning`): mode transitions from `grid`/`bypass` to `battery`
@@ -585,6 +591,7 @@ Optional Telegram notifications are sent whenever `TelemetryService` emits an en
    TELEGRAM_CHAT_ID=<your-chat-id>
    TELEGRAM_ENABLED_EVENTS=grid_lost,grid_restored,low_battery,soc_calibrated
    TELEGRAM_TIMEOUT_SECONDS=10
+   TELEGRAM_ALERT_LOCALE=en
    ```
 
 4. Verify without waiting for a real outage:
@@ -596,6 +603,25 @@ Optional Telegram notifications are sent whenever `TelemetryService` emits an en
    Returns `200 {"sent": true, "channel": "telegram"}` on success, `400` when alerting is disabled or missing the token/chat id, and `502` with a token-free detail when Telegram rejects the request.
 
 Messages are plain text (no Markdown parsing) with a severity tag, event label, device name, UTC timestamp, and the event message. Alerting is strictly best-effort: a disabled, misconfigured, slow, or failing Telegram endpoint logs a structured warning and returns `False`, and never interrupts telemetry ingestion, `POST /poll`, or the background poller. Bot tokens are held in `SecretStr`, never logged, and the `httpx`/`httpcore` loggers stay pinned at `WARNING` so the token embedded in the Bot API URL cannot leak into logs.
+
+#### Daily chart delivery and bot commands
+
+Send the daily chart to Telegram on demand:
+
+```bash
+curl -X POST "http://127.0.0.1:8000/api/v1/devices/<device_id>/notifications/daily-charts?locale=uk"
+```
+
+The chart is uploaded with `sendPhoto` (multipart) so Telegram shows it inline as an image, with a localized caption summarizing outages, grid voltage, and consumption. If rendering fails, a text-only summary is sent instead (`mode: "text_fallback"`).
+
+Optional bot command polling is off by default. Enable it with:
+
+```bash
+TELEGRAM_BOT_COMMANDS_ENABLED=true
+TELEGRAM_BOT_POLL_INTERVAL_SECONDS=5
+```
+
+The bot answers **only** messages from the configured `TELEGRAM_CHAT_ID`; every other chat is ignored. Supported commands: `/today`, `/charts`, `/status` (send today's chart and summary) and `/help` (command list, localized in `en`/`uk`).
 
 ## Domain and provider design
 

@@ -7,6 +7,7 @@ import {
   deleteDevice,
   downloadTelemetryCsv,
   getBatteryProfile,
+  getDailyTelemetry,
   getDeviceEvents,
   getErrorMessage,
   getHealth,
@@ -16,12 +17,14 @@ import {
   listDevices,
   pollDevice,
   recalculateDeviceTelemetry,
+  sendDailyCharts,
   updateBatteryProfile,
   updateDevice,
 } from './api/client'
 import type {
   BatteryProfileResponse,
   BatteryProfileUpdate,
+  DailyReport,
   Device,
   DeviceCreate,
   DeviceEvent,
@@ -31,6 +34,7 @@ import type {
   TelemetrySample,
 } from './api/types'
 import { AddDeviceModal } from './components/AddDeviceModal'
+import { DailyCharts } from './components/DailyCharts'
 import { DiagnosticsPanel } from './components/DiagnosticsPanel'
 import { NoTelemetryEmptyState, OnboardingEmptyState } from './components/EmptyStates'
 import { EventsPanel } from './components/EventsPanel'
@@ -44,6 +48,15 @@ import { detectAlertLocale } from './lib/locale'
 
 const EVENTS_LIMIT = 50
 const DEFAULT_RANGE: TelemetryRangeKey = '24h'
+const DAILY_TZ = 'Europe/Kyiv'
+
+function todayLocalDate(): string {
+  const now = new Date()
+  const year = now.getFullYear()
+  const month = String(now.getMonth() + 1).padStart(2, '0')
+  const day = String(now.getDate()).padStart(2, '0')
+  return `${year}-${month}-${day}`
+}
 
 function rangeOption(range: TelemetryRangeKey) {
   return TELEMETRY_RANGES.find((option) => option.key === range) ?? TELEMETRY_RANGES[2]
@@ -107,6 +120,14 @@ export default function App() {
   const [eventsError, setEventsError] = useState<string | null>(null)
   const [diagnosticsRefreshToken, setDiagnosticsRefreshToken] = useState(0)
 
+  const [dailyDate, setDailyDate] = useState<string>(() => todayLocalDate())
+  const [dailyReport, setDailyReport] = useState<DailyReport | null>(null)
+  const [dailyLoading, setDailyLoading] = useState(false)
+  const [dailyError, setDailyError] = useState<string | null>(null)
+  const [sendingDaily, setSendingDaily] = useState(false)
+  const [dailySendMessage, setDailySendMessage] = useState<string | null>(null)
+  const [dailySendError, setDailySendError] = useState<string | null>(null)
+
   const [profile, setProfile] = useState<BatteryProfileResponse | null>(null)
   const [profileLoading, setProfileLoading] = useState(false)
   const [profileError, setProfileError] = useState<string | null>(null)
@@ -132,6 +153,7 @@ export default function App() {
   const [exportError, setExportError] = useState<string | null>(null)
 
   const rangeRef = useRef<TelemetryRangeKey>(range)
+  const dailyDateRef = useRef<string>(dailyDate)
   const selectedIdRef = useRef<string | null>(selectedId)
   const dataTokenRef = useRef(0)
   const refreshingRef = useRef(false)
@@ -147,6 +169,10 @@ export default function App() {
   useEffect(() => {
     rangeRef.current = range
   }, [range])
+
+  useEffect(() => {
+    dailyDateRef.current = dailyDate
+  }, [dailyDate])
 
   useEffect(() => {
     if (!notice) {
@@ -195,7 +221,7 @@ export default function App() {
         setPollError(null)
       }
 
-      const [latestResult, historyResult, eventsResult, profileResult] =
+      const [latestResult, historyResult, eventsResult, profileResult, dailyResult] =
         await Promise.allSettled([
           getLatestTelemetry(deviceId),
           getTelemetryHistory(deviceId, {
@@ -204,6 +230,7 @@ export default function App() {
           }),
           getDeviceEvents(deviceId, EVENTS_LIMIT),
           getBatteryProfile(deviceId),
+          getDailyTelemetry(deviceId, { date: dailyDateRef.current, tz: DAILY_TZ }),
         ])
 
       if (dataTokenRef.current !== token) {
@@ -238,6 +265,13 @@ export default function App() {
         setEventsError(null)
       } else if (!silent) {
         setEventsError(getErrorMessage(eventsResult.reason))
+      }
+
+      if (dailyResult.status === 'fulfilled') {
+        setDailyReport(dailyResult.value)
+        setDailyError(null)
+      } else if (!silent) {
+        setDailyError(getErrorMessage(dailyResult.reason))
       }
 
       if (profileResult.status === 'fulfilled') {
@@ -566,6 +600,67 @@ export default function App() {
     }
   }, [])
 
+  const handleDailyDateChange = useCallback(
+    (next: string) => {
+      dailyDateRef.current = next
+      setDailyDate(next)
+      setDailySendMessage(null)
+      setDailySendError(null)
+      const deviceId = selectedIdRef.current
+      if (!deviceId) {
+        return
+      }
+      setDailyLoading(true)
+      void getDailyTelemetry(deviceId, { date: next, tz: DAILY_TZ })
+        .then((report) => {
+          if (selectedIdRef.current === deviceId) {
+            setDailyReport(report)
+            setDailyError(null)
+          }
+        })
+        .catch((error: unknown) => {
+          if (selectedIdRef.current === deviceId) {
+            setDailyError(getErrorMessage(error))
+          }
+        })
+        .finally(() => {
+          if (selectedIdRef.current === deviceId) {
+            setDailyLoading(false)
+          }
+        })
+    },
+    [],
+  )
+
+  const handleSendDailyCharts = useCallback(async (): Promise<void> => {
+    const deviceId = selectedIdRef.current
+    if (!deviceId) {
+      setDailySendError('No device is selected.')
+      return
+    }
+    setSendingDaily(true)
+    setDailySendMessage(null)
+    setDailySendError(null)
+    try {
+      const result = await sendDailyCharts(deviceId, {
+        date: dailyDateRef.current,
+        tz: DAILY_TZ,
+        locale: alertLocale,
+      })
+      if (result.mode === 'photo') {
+        setDailySendMessage(`Daily chart sent to Telegram (${result.day}).`)
+      } else {
+        setDailySendMessage(
+          `Chart image unavailable; sent a text summary instead (${result.day}).`,
+        )
+      }
+    } catch (error) {
+      setDailySendError(getErrorMessage(error))
+    } finally {
+      setSendingDaily(false)
+    }
+  }, [alertLocale])
+
   const handleRetryProfile = useCallback(() => {
     const deviceId = selectedIdRef.current
     if (deviceId) {
@@ -746,6 +841,17 @@ export default function App() {
           />
           <EventsPanel events={events} error={eventsError} onRetry={handleRetryDeviceData} />
         </section>
+        <DailyCharts
+          report={dailyReport}
+          loading={dailyLoading}
+          error={dailyError}
+          date={dailyDate}
+          onDateChange={handleDailyDateChange}
+          onSendTelegram={handleSendDailyCharts}
+          sending={sendingDaily}
+          sendMessage={dailySendMessage}
+          sendError={dailySendError}
+        />
         {selectedId ? (
           <DiagnosticsPanel
             deviceId={selectedId}

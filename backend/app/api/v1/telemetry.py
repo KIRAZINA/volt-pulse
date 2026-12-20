@@ -5,7 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import re
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Annotated
 from uuid import UUID
 
@@ -22,6 +22,7 @@ from app.api.v1.deps import (
     load_latest_sample,
 )
 from app.db.models import DeviceEvent, TelemetrySample
+from app.domain.daily import DailyReport, resolve_timezone, today_in
 from app.domain.diagnostics import DiagnosticsEngine, DiagnosticsSample
 from app.schemas.diagnostics import DiagnosticsReportRead
 from app.schemas.telemetry import (
@@ -32,6 +33,7 @@ from app.schemas.telemetry import (
     TelemetryRecalculationResponse,
     TelemetrySampleRead,
 )
+from app.services.daily_delivery import load_daily_report
 from app.services.telemetry import domain_profile_from_orm, estimate_runtime_for_sample
 
 router = APIRouter(tags=["telemetry"])
@@ -203,6 +205,32 @@ async def list_telemetry_history(
 
     result = await db.execute(statement)
     return [TelemetrySampleRead.model_validate(sample) for sample in result.scalars().all()]
+
+
+@router.get(
+    "/devices/{device_id}/telemetry/daily",
+    response_model=DailyReport,
+    summary="Daily consumption and grid-availability series",
+    responses={
+        status.HTTP_404_NOT_FOUND: {
+            "description": "Device not found.",
+        }
+    },
+)
+async def get_daily_telemetry(
+    device_id: UUID,
+    db: DbSession,
+    day: Annotated[
+        date | None,
+        Query(alias="date", description="Local calendar day (YYYY-MM-DD). Defaults to today."),
+    ] = None,
+    tz: Annotated[str, Query(description="IANA timezone for the day window.")] = "Europe/Kyiv",
+) -> DailyReport:
+    """Return one local day of consumption and grid-voltage data plus summary."""
+    await get_device_or_404(db, device_id)
+    resolved_tz = resolve_timezone(tz)
+    target_day = day if day is not None else today_in(resolved_tz)
+    return await load_daily_report(db, device_id, target_day, tz)
 
 
 @router.get(

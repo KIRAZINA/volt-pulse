@@ -5,6 +5,8 @@ import type {
   DeviceCreate,
   DeviceEvent,
   DeviceUpdate,
+  DailyChartNotificationResponse,
+  DailyReport,
   DiagnosticsReport,
   HealthResponse,
   LatestTelemetryResponse,
@@ -351,6 +353,44 @@ export function sendTestNotification(
 ): Promise<TestNotificationResponse> {
   const query = locale ? `?${new URLSearchParams({ locale }).toString()}` : ''
   return request<TestNotificationResponse>(`/notifications/test${query}`, { method: 'POST' })
+}
+
+export function getDailyTelemetry(
+  deviceId: string,
+  options: { date?: string; tz?: string } = {},
+): Promise<DailyReport> {
+  const query = new URLSearchParams()
+  if (options.date) {
+    query.set('date', options.date)
+  }
+  if (options.tz) {
+    query.set('tz', options.tz)
+  }
+  const suffix = query.toString()
+  return request<DailyReport>(
+    `/devices/${encodeURIComponent(deviceId)}/telemetry/daily${suffix ? `?${suffix}` : ''}`,
+  )
+}
+
+export function sendDailyCharts(
+  deviceId: string,
+  options: { date?: string; tz?: string; locale?: string } = {},
+): Promise<DailyChartNotificationResponse> {
+  const query = new URLSearchParams()
+  if (options.date) {
+    query.set('date', options.date)
+  }
+  if (options.tz) {
+    query.set('tz', options.tz)
+  }
+  if (options.locale) {
+    query.set('locale', options.locale)
+  }
+  const suffix = query.toString()
+  return request<DailyChartNotificationResponse>(
+    `/devices/${encodeURIComponent(deviceId)}/notifications/daily-charts${suffix ? `?${suffix}` : ''}`,
+    { method: 'POST' },
+  )
 }
 
 export { DEFAULT_LATEST_EMPTY }

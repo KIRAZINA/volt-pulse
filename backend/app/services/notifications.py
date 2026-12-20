@@ -18,6 +18,7 @@ from app.core.config import Settings
 from app.core.locale import DEFAULT_LOCALE, normalize_locale
 from app.core.logging import get_logger
 from app.db.models import Device, DeviceEvent
+from app.domain.daily import DailyReport
 
 logger = get_logger(__name__)
 
@@ -139,6 +140,92 @@ def format_event_message(device: Device, event: DeviceEvent, locale: str | None 
     )
 
 
+_DAILY_STRINGS: dict[str, dict[str, str]] = {
+    "en": {
+        "header": "Daily report",
+        "outage": "Grid off: {duration} ({count} outage(s))",
+        "grid": "Grid: {low:.0f}-{high:.0f} V (avg {avg:.0f} V)",
+        "grid_none": "Grid: no voltage data",
+        "peak": "Consumption: peak {peak:.0f} W, avg {avg:.0f} W",
+        "peak_estimated": "Consumption: peak ~{peak:.0f} W, avg ~{avg:.0f} W (estimated)",
+        "percent": "Load: peak {peak:.0f}%, avg {avg:.0f}%",
+        "no_data": "No telemetry recorded for this day.",
+        "hours": "{h} h {m} min",
+        "minutes": "{m} min",
+    },
+    # Ukrainian strings intentionally contain Cyrillic lookalikes and en dashes.
+    "uk": {
+        "header": "Денний звіт",
+        "outage": "Без світла: {duration} ({count} відключення)",
+        "grid": "Мережа: {low:.0f}–{high:.0f} В (сер. {avg:.0f} В)",  # noqa: RUF001
+        "grid_none": "Мережа: немає даних про напругу",
+        "peak": "Споживання: пік {peak:.0f} Вт, сер. {avg:.0f} Вт",  # noqa: RUF001
+        "peak_estimated": "Споживання: пік ~{peak:.0f} Вт, сер. ~{avg:.0f} Вт (оцінка)",  # noqa: RUF001
+        "percent": "Навантаження: пік {peak:.0f}%, сер. {avg:.0f}%",  # noqa: RUF001
+        "no_data": "За цей день телеметрії немає.",  # noqa: RUF001
+        "hours": "{h} год {m} хв",
+        "minutes": "{m} хв",
+    },
+}
+
+
+def _format_duration(minutes: float, strings: dict[str, str]) -> str:
+    total = max(round(minutes), 0)
+    hours, mins = divmod(total, 60)
+    if hours > 0:
+        return strings["hours"].format(h=hours, m=mins)
+    return strings["minutes"].format(m=mins)
+
+
+def format_daily_caption(report: DailyReport, locale: str | None = None) -> str:
+    """Compose a concise localized Telegram caption from a daily report."""
+    strings = _DAILY_STRINGS[normalize_locale(locale)]
+    summary = report.summary
+    lines = [f"{strings['header']} · {report.day}"]
+
+    if report.sample_count == 0:
+        lines.append(strings["no_data"])
+        return "\n".join(lines)
+
+    lines.append(
+        strings["outage"].format(
+            duration=_format_duration(summary.outage_minutes, strings),
+            count=summary.outage_count,
+        )
+    )
+    if (
+        summary.grid_voltage_min is not None
+        and summary.grid_voltage_max is not None
+        and summary.grid_voltage_avg is not None
+    ):
+        lines.append(
+            strings["grid"].format(
+                low=summary.grid_voltage_min,
+                high=summary.grid_voltage_max,
+                avg=summary.grid_voltage_avg,
+            )
+        )
+    else:
+        lines.append(strings["grid_none"])
+
+    if summary.peak_consumption_watts is not None and summary.avg_consumption_watts is not None:
+        key = "peak_estimated" if summary.estimated_sample_count > 0 else "peak"
+        lines.append(
+            strings[key].format(
+                peak=summary.peak_consumption_watts,
+                avg=summary.avg_consumption_watts,
+            )
+        )
+    elif summary.peak_load_percent is not None and summary.avg_load_percent is not None:
+        lines.append(
+            strings["percent"].format(
+                peak=summary.peak_load_percent,
+                avg=summary.avg_load_percent,
+            )
+        )
+    return "\n".join(lines)
+
+
 class TelegramNotifier:
     """Send device events to a Telegram chat through the Bot API."""
 
@@ -178,6 +265,32 @@ class TelegramNotifier:
         """Send a localized connectivity check message."""
         return await self._send_message(format_test_message(locale or self._default_locale))
 
+    async def send_text(self, text: str) -> bool:
+        """Send a plain text message (used for the daily text fallback)."""
+        return await self._send_message(text)
+
+    async def send_photo(self, photo_bytes: bytes, caption: str) -> bool:
+        """Upload a PNG image so Telegram shows it inline, not as a document."""
+        url = f"{TELEGRAM_API_BASE}/bot{self._bot_token}/sendPhoto"
+        data = {"chat_id": self._chat_id, "caption": caption}
+        files = {"photo": ("daily-chart.png", photo_bytes, "image/png")}
+        try:
+            async with httpx.AsyncClient(
+                timeout=self._timeout,
+                transport=self._transport,
+            ) as client:
+                response = await client.post(url, data=data, files=files)
+        except httpx.HTTPError as exc:
+            logger.warning(
+                "Telegram photo upload failed",
+                extra={
+                    "event": "notifications.telegram_photo_failed",
+                    "error_type": type(exc).__name__,
+                },
+            )
+            return False
+        return self._accepted(response, "photo")
+
     async def _send_message(self, text: str) -> bool:
         url = f"{TELEGRAM_API_BASE}/bot{self._bot_token}/sendMessage"
         payload = {
@@ -202,11 +315,16 @@ class TelegramNotifier:
             )
             return False
 
+        return self._accepted(response, "message")
+
+    def _accepted(self, response: httpx.Response, kind: str) -> bool:
+        """Return whether a Telegram Bot API response reported success."""
         if not response.is_success:
             logger.warning(
                 "Telegram notification rejected",
                 extra={
                     "event": "notifications.telegram_rejected",
+                    "kind": kind,
                     "status_code": response.status_code,
                 },
             )
@@ -217,7 +335,7 @@ class TelegramNotifier:
         except ValueError:
             logger.warning(
                 "Telegram notification returned invalid JSON",
-                extra={"event": "notifications.telegram_invalid_response"},
+                extra={"event": "notifications.telegram_invalid_response", "kind": kind},
             )
             return False
 
@@ -226,6 +344,7 @@ class TelegramNotifier:
                 "Telegram notification was not accepted",
                 extra={
                     "event": "notifications.telegram_not_ok",
+                    "kind": kind,
                     "status_code": response.status_code,
                 },
             )

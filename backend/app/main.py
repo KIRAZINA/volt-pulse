@@ -2,20 +2,24 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Literal
 
 from fastapi import FastAPI
 from pydantic import BaseModel, ConfigDict
+from sqlalchemy import select
 
 from app.api.v1 import router as api_v1_router
 from app.core.config import Settings, get_settings
 from app.core.db import async_session_factory, dispose_engine
 from app.core.logging import configure_logging, get_logger
+from app.db.models import Device
 from app.providers.registry import build_default_registry
+from app.services.daily_delivery import deliver_daily_chart
 from app.services.notifications import build_telegram_notifier
 from app.services.poller import BackgroundPoller
+from app.services.telegram_bot import TelegramBotCommandPoller
 from app.services.telemetry import TelemetryService
 
 logger = get_logger(__name__)
@@ -55,14 +59,64 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         )
         poller.start()
     app.state.poller = poller
+
+    bot_poller: TelegramBotCommandPoller | None = None
+    notifier = getattr(app.state, "notifier", None)
+    if (
+        settings.telegram_bot_commands_enabled
+        and notifier is not None
+        and settings.telegram_chat_id is not None
+    ):
+        bot_poller = TelegramBotCommandPoller(
+            notifier=notifier,
+            chat_id=settings.telegram_chat_id,
+            settings=settings,
+            send_daily_chart=app.state.send_daily_chart,
+            interval_seconds=float(settings.telegram_bot_poll_interval_seconds),
+        )
+        bot_poller.start()
+    app.state.bot_poller = bot_poller
     try:
         yield
     finally:
+        if bot_poller is not None:
+            await bot_poller.stop()
+        app.state.bot_poller = None
         if poller is not None:
             await poller.stop()
         app.state.poller = None
         await dispose_engine()
         logger.info("volt-pulse API stopped", extra={"event": "app.shutdown"})
+
+
+def _make_daily_chart_sender(app: FastAPI) -> Callable[[str], Awaitable[bool]]:
+    """Build the callback the Telegram bot uses to send today's chart.
+
+    Opens its own database session and targets the first active device, so the
+    bot can answer commands without a request context.
+    """
+
+    async def send_daily_chart(locale: str | None = None) -> bool:
+        notifier = getattr(app.state, "notifier", None)
+        if notifier is None:
+            return False
+        async with async_session_factory() as session:
+            result = await session.execute(
+                select(Device).where(Device.is_active.is_(True)).order_by(Device.created_at.asc())
+            )
+            device = result.scalars().first()
+            if device is None:
+                return False
+            _, _, sent = await deliver_daily_chart(
+                session,
+                device.id,
+                notifier,
+                tz_name="Europe/Kyiv",
+                locale=locale,
+            )
+            return sent
+
+    return send_daily_chart
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -90,6 +144,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.state.notifier = build_telegram_notifier(resolved_settings)
     application.state.telemetry_service = TelemetryService.from_settings(resolved_settings)
     application.state.poller = None
+    application.state.bot_poller = None
+    application.state.send_daily_chart = _make_daily_chart_sender(application)
 
     @application.get(
         "/health",

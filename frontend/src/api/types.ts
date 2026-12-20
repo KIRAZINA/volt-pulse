@@ -183,3 +183,56 @@ export interface TelemetryHistoryOptions {
   toTs?: string
   limit?: number
 }
+
+export type ConsumptionSource =
+  | 'measured'
+  | 'estimated_battery_power'
+  | 'load_percent'
+  | 'none'
+
+export type GridState = 'on' | 'off'
+
+export interface DailyPoint {
+  timestamp: string
+  grid_voltage: number | null
+  grid_present: boolean
+  grid_state: GridState
+  consumption_watts: number | null
+  consumption_source: ConsumptionSource
+  load_percent: number | null
+  mode: string
+}
+
+export interface DailySummary {
+  uptime_minutes: number
+  outage_minutes: number
+  outage_count: number
+  grid_voltage_min: number | null
+  grid_voltage_avg: number | null
+  grid_voltage_max: number | null
+  peak_consumption_watts: number | null
+  avg_consumption_watts: number | null
+  peak_load_percent: number | null
+  avg_load_percent: number | null
+  measured_sample_count: number
+  estimated_sample_count: number
+  load_percent_sample_count: number
+}
+
+export interface DailyReport {
+  device_id: string
+  day: string
+  timezone: string
+  window_start: string
+  window_end: string
+  sample_count: number
+  points: DailyPoint[]
+  summary: DailySummary
+}
+
+export interface DailyChartNotificationResponse {
+  sent: boolean
+  channel: string
+  day: string
+  mode: 'photo' | 'text_fallback'
+}

@@ -73,6 +73,8 @@ class Settings(BaseSettings):
     telegram_chat_id: str | None = None
     telegram_enabled_events: str = "grid_lost,grid_restored,low_battery,soc_calibrated"
     telegram_timeout_seconds: float = Field(default=10.0, gt=0.0)
+    telegram_bot_commands_enabled: bool = False
+    telegram_bot_poll_interval_seconds: float = Field(default=5.0, gt=0.0)
     alert_locale: str = Field(
         default="en",
         validation_alias=AliasChoices("TELEGRAM_ALERT_LOCALE", "ALERT_LOCALE", "alert_locale"),

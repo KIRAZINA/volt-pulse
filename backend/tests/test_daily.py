@@ -1,0 +1,254 @@
+"""Tests for daily consumption aggregation and the PNG chart renderer."""
+
+from __future__ import annotations
+
+from datetime import UTC, date, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from app.domain.daily import (
+    DailyAggregator,
+    DailySample,
+    local_day_bounds,
+    resolve_timezone,
+)
+from app.services.chart_render import render_daily_png
+from app.services.notifications import format_daily_caption
+
+KYIV = ZoneInfo("Europe/Kyiv")
+DAY = date(2026, 12, 20)
+
+
+def _day_start_utc(day: date = DAY) -> datetime:
+    start, _ = local_day_bounds(day, KYIV)
+    return start
+
+
+def _sample(
+    *,
+    hours: float,
+    mode: str = "grid",
+    grid_voltage: float | None = 230.0,
+    load_watts: float | None = 400.0,
+    load_percent: float | None = 30.0,
+    battery_voltage: float = 25.0,
+    battery_current: float = -8.0,
+) -> DailySample:
+    return DailySample(
+        timestamp=_day_start_utc() + timedelta(hours=hours),
+        battery_voltage=battery_voltage,
+        battery_current=battery_current,
+        mode=mode,
+        grid_voltage=grid_voltage,
+        load_watts=load_watts,
+        load_percent=load_percent,
+    )
+
+
+def test_resolve_timezone_falls_back_to_utc() -> None:
+    assert str(resolve_timezone("Europe/Kyiv")) == "Europe/Kyiv"
+    assert str(resolve_timezone("")) == "UTC"
+    assert str(resolve_timezone("Not/AZone")) == "UTC"
+
+
+def test_local_day_bounds_cover_one_local_calendar_day() -> None:
+    start, end = local_day_bounds(DAY, KYIV)
+    assert end - start == timedelta(hours=24)
+    # Kyiv is UTC+2 in December.
+    assert start == datetime(2026, 12, 19, 22, 0, tzinfo=UTC)
+
+
+def test_measured_load_watts_is_preferred() -> None:
+    report = DailyAggregator.build(
+        "dev-1", DAY, KYIV, [_sample(hours=1, load_watts=450.0, load_percent=30.0)]
+    )
+
+    point = report.points[0]
+    assert point.consumption_watts == pytest.approx(450.0)
+    assert point.consumption_source == "measured"
+    assert report.summary.measured_sample_count == 1
+
+
+def test_battery_mode_without_load_watts_estimates_from_battery_power() -> None:
+    report = DailyAggregator.build(
+        "dev-1",
+        DAY,
+        KYIV,
+        [
+            _sample(
+                hours=2,
+                mode="battery",
+                grid_voltage=None,
+                load_watts=None,
+                battery_voltage=25.0,
+                battery_current=-8.0,
+            )
+        ],
+    )
+
+    point = report.points[0]
+    assert point.consumption_watts == pytest.approx(200.0)
+    assert point.consumption_source == "estimated_battery_power"
+    assert point.grid_present is False
+    assert report.summary.estimated_sample_count == 1
+
+
+def test_grid_without_load_watts_falls_back_to_load_percent() -> None:
+    report = DailyAggregator.build(
+        "dev-1",
+        DAY,
+        KYIV,
+        [_sample(hours=3, mode="grid", load_watts=None, load_percent=42.0)],
+    )
+
+    point = report.points[0]
+    assert point.consumption_watts is None
+    assert point.consumption_source == "load_percent"
+    assert point.load_percent == pytest.approx(42.0)
+    assert report.summary.load_percent_sample_count == 1
+    assert report.summary.peak_consumption_watts is None
+    assert report.summary.peak_load_percent == pytest.approx(42.0)
+
+
+def test_grid_presence_uses_voltage_or_mode() -> None:
+    report = DailyAggregator.build(
+        "dev-1",
+        DAY,
+        KYIV,
+        [
+            _sample(hours=0, mode="battery", grid_voltage=230.0),
+            _sample(hours=1, mode="grid", grid_voltage=None),
+            _sample(hours=2, mode="battery", grid_voltage=None),
+        ],
+    )
+
+    assert [point.grid_present for point in report.points] == [True, True, False]
+    assert [point.grid_state for point in report.points] == ["on", "on", "off"]
+
+
+def test_summary_counts_outages_and_durations() -> None:
+    samples = [
+        _sample(hours=0, mode="grid", grid_voltage=230.0),
+        _sample(hours=1, mode="grid", grid_voltage=232.0),
+        _sample(hours=2, mode="battery", grid_voltage=None, load_watts=None),
+        _sample(hours=3, mode="battery", grid_voltage=None, load_watts=None),
+        _sample(hours=4, mode="grid", grid_voltage=228.0),
+        _sample(hours=5, mode="grid", grid_voltage=231.0),
+    ]
+
+    report = DailyAggregator.build("dev-1", DAY, KYIV, samples)
+    summary = report.summary
+
+    assert summary.outage_count == 1
+    assert summary.outage_minutes == pytest.approx(120.0)
+    assert summary.uptime_minutes == pytest.approx(180.0)
+    assert summary.grid_voltage_min == pytest.approx(228.0)
+    assert summary.grid_voltage_max == pytest.approx(232.0)
+    assert summary.grid_voltage_avg == pytest.approx((230 + 232 + 228 + 231) / 4)
+
+
+def test_summary_ignores_gaps_larger_than_the_segment_threshold() -> None:
+    samples = [
+        _sample(hours=0, mode="grid", grid_voltage=230.0),
+        _sample(hours=6, mode="grid", grid_voltage=230.0),
+    ]
+
+    report = DailyAggregator.build("dev-1", DAY, KYIV, samples)
+
+    assert report.summary.uptime_minutes == 0.0
+    assert report.summary.outage_minutes == 0.0
+
+
+def test_empty_day_is_reported_without_error() -> None:
+    report = DailyAggregator.build("dev-1", DAY, KYIV, [])
+
+    assert report.sample_count == 0
+    assert report.points == []
+    assert report.summary.outage_count == 0
+    assert report.summary.grid_voltage_min is None
+    assert report.summary.peak_consumption_watts is None
+
+
+def test_png_renderer_returns_png_bytes() -> None:
+    report = DailyAggregator.build(
+        "dev-1",
+        DAY,
+        KYIV,
+        [
+            _sample(hours=0, mode="grid"),
+            _sample(hours=1, mode="battery", grid_voltage=None, load_watts=None),
+            _sample(hours=2, mode="grid"),
+        ],
+    )
+
+    png = render_daily_png(report, "en")
+
+    assert png[:8] == b"\x89PNG\r\n\x1a\n"
+    assert len(png) > 1000
+
+
+def test_png_renderer_handles_empty_day() -> None:
+    report = DailyAggregator.build("dev-1", DAY, KYIV, [])
+
+    png = render_daily_png(report, "uk")
+
+    assert png[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+def test_png_renderer_handles_percent_only_day() -> None:
+    report = DailyAggregator.build(
+        "dev-1",
+        DAY,
+        KYIV,
+        [_sample(hours=0, load_watts=None, load_percent=55.0)],
+    )
+
+    png = render_daily_png(report, "en")
+
+    assert png[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+@pytest.mark.parametrize("locale", ["en", "uk"])
+def test_daily_caption_is_localized(locale: str) -> None:
+    report = DailyAggregator.build(
+        "dev-1",
+        DAY,
+        KYIV,
+        [
+            _sample(hours=0, mode="grid"),
+            _sample(hours=1, mode="battery", grid_voltage=None, load_watts=None),
+            _sample(hours=2, mode="grid"),
+        ],
+    )
+
+    caption = format_daily_caption(report, locale)
+
+    assert report.day in caption
+    if locale == "uk":
+        assert "Без світла" in caption
+        assert "Мережа" in caption
+    else:
+        assert "Grid off" in caption
+        assert "Grid:" in caption
+
+
+def test_daily_caption_reports_missing_data() -> None:
+    report = DailyAggregator.build("dev-1", DAY, KYIV, [])
+
+    assert "No telemetry" in format_daily_caption(report, "en")
+    assert "телеметрії" in format_daily_caption(report, "uk")
+
+
+def test_grid_voltage_stats_ignore_outage_zero_readings() -> None:
+    samples = [
+        _sample(hours=0, mode="grid", grid_voltage=230.0),
+        _sample(hours=1, mode="battery", grid_voltage=0.0, load_watts=None),
+        _sample(hours=2, mode="grid", grid_voltage=228.0),
+    ]
+
+    report = DailyAggregator.build("dev-1", DAY, KYIV, samples)
+
+    assert report.summary.grid_voltage_min == pytest.approx(228.0)
+    assert report.summary.grid_voltage_max == pytest.approx(230.0)
+    assert report.summary.grid_voltage_avg == pytest.approx(229.0)
