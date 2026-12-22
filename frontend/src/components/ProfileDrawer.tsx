@@ -20,6 +20,8 @@ import type {
   NominalVoltage,
 } from '../api/types'
 import { chemistryLabel, formatNumber, formatTimestamp } from '../lib/format'
+import { type MessageKey } from '../lib/i18n'
+import { useI18n } from '../lib/i18nContext'
 
 type NominalVoltageInput = '' | '12' | '24' | '48'
 
@@ -42,7 +44,7 @@ type NumericField =
   | 'tailCurrentAmps'
   | 'internalResistanceOhms'
 
-type FieldErrors = Partial<Record<NumericField, string>>
+type FieldErrors = Partial<Record<NumericField, MessageKey>>
 
 const EMPTY_FORM: ProfileFormState = {
   chemistry: 'auto',
@@ -63,7 +65,9 @@ function formFromProfile(profile: BatteryProfileResponse): ProfileFormState {
   return {
     chemistry: profile.chemistry,
     nominalVoltage:
-      profile.nominal_voltage === null ? '' : (String(profile.nominal_voltage) as NominalVoltageInput),
+      profile.nominal_voltage === null
+        ? ''
+        : (String(profile.nominal_voltage) as NominalVoltageInput),
     capacityAh: numberToInput(profile.capacity_ah),
     fullChargeVoltage: numberToInput(profile.full_charge_voltage),
     cutoffVoltage: numberToInput(profile.cutoff_voltage),
@@ -98,12 +102,11 @@ function nominalVoltageFromInput(value: NominalVoltageInput): NominalVoltage | n
 interface ValidationResult {
   payload: BatteryProfileUpdate | null
   fieldErrors: FieldErrors
-  formError: string | null
+  hasFormError: boolean
 }
 
 function validateForm(form: ProfileFormState): ValidationResult {
   const fieldErrors: FieldErrors = {}
-  let formError: string | null = null
 
   const capacity = parseOptionalNumber(form.capacityAh)
   const fullCharge = parseOptionalNumber(form.fullChargeVoltage)
@@ -113,76 +116,62 @@ function validateForm(form: ProfileFormState): ValidationResult {
   const internalResistance = parseOptionalNumber(form.internalResistanceOhms)
 
   if (capacity === 'invalid') {
-    fieldErrors.capacityAh = 'Capacity must be a valid number.'
+    fieldErrors.capacityAh = 'drawer.error.capacity'
   } else if (capacity !== null && capacity <= 0) {
-    fieldErrors.capacityAh = 'Capacity must be greater than 0 Ah.'
+    fieldErrors.capacityAh = 'drawer.error.capacityPositive'
   }
 
   if (fullCharge === 'invalid') {
-    fieldErrors.fullChargeVoltage = 'Full charge voltage must be a valid number.'
+    fieldErrors.fullChargeVoltage = 'drawer.error.fullCharge'
   } else if (fullCharge !== null && fullCharge <= 0) {
-    fieldErrors.fullChargeVoltage = 'Full charge voltage must be greater than 0 V.'
+    fieldErrors.fullChargeVoltage = 'drawer.error.fullChargePositive'
   }
 
   if (cutoff === 'invalid') {
-    fieldErrors.cutoffVoltage = 'Cutoff voltage must be a valid number.'
+    fieldErrors.cutoffVoltage = 'drawer.error.cutoff'
   } else if (cutoff !== null && cutoff <= 0) {
-    fieldErrors.cutoffVoltage = 'Cutoff voltage must be greater than 0 V.'
+    fieldErrors.cutoffVoltage = 'drawer.error.cutoffPositive'
   }
 
-  if (
-    typeof fullCharge === 'number' &&
-    typeof cutoff === 'number' &&
-    fullCharge <= cutoff
-  ) {
-    fieldErrors.fullChargeVoltage = 'Full charge voltage must be greater than cutoff voltage.'
+  if (typeof fullCharge === 'number' && typeof cutoff === 'number' && fullCharge <= cutoff) {
+    fieldErrors.fullChargeVoltage = 'drawer.error.fullChargeVsCutoff'
   }
 
   if (efficiency === 'invalid') {
-    fieldErrors.chargeEfficiency = 'Charge efficiency must be a valid number.'
+    fieldErrors.chargeEfficiency = 'drawer.error.efficiency'
   } else if (efficiency !== null && (efficiency < 0.5 || efficiency > 1)) {
-    fieldErrors.chargeEfficiency = 'Charge efficiency must be between 0.5 and 1.0.'
+    fieldErrors.chargeEfficiency = 'drawer.error.efficiencyRange'
   }
 
   if (tailCurrent === 'invalid') {
-    fieldErrors.tailCurrentAmps = 'Tail current must be a valid number.'
+    fieldErrors.tailCurrentAmps = 'drawer.error.tailCurrent'
   } else if (tailCurrent !== null && tailCurrent < 0) {
-    fieldErrors.tailCurrentAmps = 'Tail current must be 0 A or greater.'
+    fieldErrors.tailCurrentAmps = 'drawer.error.tailCurrentRange'
   }
 
   if (internalResistance === 'invalid') {
-    fieldErrors.internalResistanceOhms = 'Internal resistance must be a valid number.'
+    fieldErrors.internalResistanceOhms = 'drawer.error.ir'
   } else if (internalResistance !== null && (internalResistance < 0 || internalResistance > 10)) {
-    fieldErrors.internalResistanceOhms =
-      'Internal resistance must be 0 or greater and at most 10 Ω.'
+    fieldErrors.internalResistanceOhms = 'drawer.error.irRange'
   }
 
   if (Object.keys(fieldErrors).length > 0) {
-    formError = 'Fix the highlighted battery profile fields before saving.'
-    return { payload: null, fieldErrors, formError }
+    return { payload: null, fieldErrors, hasFormError: true }
   }
-
-  const capacityValue = typeof capacity === 'number' ? capacity : null
-  const fullChargeValue = typeof fullCharge === 'number' ? fullCharge : null
-  const cutoffValue = typeof cutoff === 'number' ? cutoff : null
-  const efficiencyValue = typeof efficiency === 'number' ? efficiency : null
-  const tailCurrentValue = typeof tailCurrent === 'number' ? tailCurrent : null
-  const internalResistanceValue =
-    typeof internalResistance === 'number' ? internalResistance : null
 
   return {
     payload: {
       chemistry: form.chemistry,
       nominal_voltage: nominalVoltageFromInput(form.nominalVoltage),
-      capacity_ah: capacityValue,
-      full_charge_voltage: fullChargeValue,
-      cutoff_voltage: cutoffValue,
-      charge_efficiency: efficiencyValue,
-      tail_current_amps: tailCurrentValue,
-      internal_resistance_ohms: internalResistanceValue,
+      capacity_ah: typeof capacity === 'number' ? capacity : null,
+      full_charge_voltage: typeof fullCharge === 'number' ? fullCharge : null,
+      cutoff_voltage: typeof cutoff === 'number' ? cutoff : null,
+      charge_efficiency: typeof efficiency === 'number' ? efficiency : null,
+      tail_current_amps: typeof tailCurrent === 'number' ? tailCurrent : null,
+      internal_resistance_ohms: typeof internalResistance === 'number' ? internalResistance : null,
     },
     fieldErrors,
-    formError,
+    hasFormError: false,
   }
 }
 
@@ -205,11 +194,12 @@ export function ProfileDrawer({
   onClose,
   onSave,
 }: ProfileDrawerProps) {
+  const { t, locale } = useI18n()
   const [form, setForm] = useState<ProfileFormState>(() =>
     profile ? formFromProfile(profile) : EMPTY_FORM,
   )
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({})
-  const [formError, setFormError] = useState<string | null>(null)
+  const [formError, setFormError] = useState<boolean>(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [saved, setSaved] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -224,7 +214,7 @@ export function ProfileDrawer({
     if (profile) {
       setForm(formFromProfile(profile))
       setFieldErrors({})
-      setFormError(null)
+      setFormError(false)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [profileDeviceId, profileUpdatedAt])
@@ -239,10 +229,7 @@ export function ProfileDrawer({
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [onClose, saving])
 
-  const updateField = <K extends keyof ProfileFormState>(
-    key: K,
-    value: ProfileFormState[K],
-  ) => {
+  const updateField = <K extends keyof ProfileFormState>(key: K, value: ProfileFormState[K]) => {
     setForm((previous) => ({ ...previous, [key]: value }))
     setSaved(false)
     setSaveError(null)
@@ -254,7 +241,7 @@ export function ProfileDrawer({
   const handleReset = () => {
     setForm(profile ? formFromProfile(profile) : EMPTY_FORM)
     setFieldErrors({})
-    setFormError(null)
+    setFormError(false)
     setSaveError(null)
     setSaved(false)
   }
@@ -266,7 +253,7 @@ export function ProfileDrawer({
     }
     const validation = validateForm(form)
     setFieldErrors(validation.fieldErrors)
-    setFormError(validation.formError)
+    setFormError(validation.hasFormError)
     setSaved(false)
     setSaveError(null)
     if (!validation.payload) {
@@ -283,6 +270,11 @@ export function ProfileDrawer({
       setSaving(false)
     }
   }
+
+  const voltUnit = locale === 'uk' ? 'В' : 'V'
+  const ampUnit = locale === 'uk' ? 'А' : 'A'
+  const ohmUnit = locale === 'uk' ? 'Ом' : 'Ω'
+  const ahUnit = locale === 'uk' ? 'А·год' : 'Ah'
 
   return (
     <div
@@ -307,11 +299,9 @@ export function ProfileDrawer({
             </span>
             <div>
               <h2 id="profile-drawer-title" className="modal-title">
-                Battery Profile
+                {t('drawer.title')}
               </h2>
-              <p className="modal-subtitle">
-                {device.name} · overrides &amp; resolved defaults
-              </p>
+              <p className="modal-subtitle">{t('drawer.subtitle', { device: device.name })}</p>
             </div>
           </div>
           <button
@@ -319,7 +309,7 @@ export function ProfileDrawer({
             className="icon-btn"
             onClick={onClose}
             disabled={saving}
-            aria-label="Close battery profile drawer"
+            aria-label={t('drawer.close.aria')}
           >
             <X size={18} aria-hidden="true" />
           </button>
@@ -329,13 +319,13 @@ export function ProfileDrawer({
           {loading && !profile ? (
             <div className="drawer-loading">
               <Loader2 size={20} className="spin" aria-hidden="true" />
-              Loading battery profile…
+              {t('profile.loading')}
             </div>
           ) : error && !profile ? (
             <div className="panel-state panel-state-error">
               <p>{error}</p>
               <button type="button" className="btn btn-secondary btn-sm" onClick={onRetry}>
-                Retry
+                {t('common.retry')}
               </button>
             </div>
           ) : profile ? (
@@ -344,15 +334,14 @@ export function ProfileDrawer({
                 <div className="section-heading-row">
                   <div>
                     <h3 id="resolved-title" className="section-title">
-                      Resolved Defaults
+                      {t('drawer.resolved.title')}
                     </h3>
-                    <p className="section-subtitle">
-                      Concrete values currently used by the SoC engine, computed from overrides
-                      and observed voltage.
-                    </p>
+                    <p className="section-subtitle">{t('drawer.resolved.subtitle')}</p>
                   </div>
                   <span className="resolved-updated">
-                    Updated {formatTimestamp(profile.updated_at)}
+                    {t('drawer.resolved.updated', {
+                      time: formatTimestamp(profile.updated_at, locale),
+                    })}
                   </span>
                 </div>
 
@@ -360,69 +349,71 @@ export function ProfileDrawer({
                   <div className="source-note source-placeholder">
                     <Info size={16} aria-hidden="true" />
                     <p>
-                      <strong>Placeholder voltage:</strong> no telemetry yet, so the backend
-                      resolved defaults using{' '}
-                      <strong>{formatNumber(profile.observed_voltage_used, 1)} V</strong> as a
-                      placeholder. Auto-detected nominal voltage will update after the first poll.
+                      {t('drawer.placeholder', {
+                        voltage: formatNumber(profile.observed_voltage_used, 1, '—', locale),
+                      })}
                     </p>
                   </div>
                 ) : (
                   <div className="source-note source-live">
                     <CheckCircle2 size={16} aria-hidden="true" />
                     <p>
-                      Resolved using the latest telemetry voltage:{' '}
-                      <strong>{formatNumber(profile.observed_voltage_used, 1)} V</strong>.
+                      {t('drawer.live', {
+                        voltage: formatNumber(profile.observed_voltage_used, 1, '—', locale),
+                      })}
                     </p>
                   </div>
                 )}
 
                 <div className="resolved-grid">
                   <div className="resolved-item">
-                    <span className="resolved-label">Chemistry</span>
+                    <span className="resolved-label">{t('profile.label.chemistry')}</span>
                     <strong className="resolved-value">
-                      {chemistryLabel(profile.resolved.chemistry)}
+                      {chemistryLabel(profile.resolved.chemistry, locale)}
                     </strong>
                   </div>
                   <div className="resolved-item">
-                    <span className="resolved-label">Nominal voltage</span>
+                    <span className="resolved-label">{t('profile.label.nominalVoltage')}</span>
                     <strong className="resolved-value">
-                      {profile.resolved.nominal_voltage} V
+                      {profile.resolved.nominal_voltage} {voltUnit}
                     </strong>
                   </div>
                   <div className="resolved-item">
-                    <span className="resolved-label">Capacity</span>
+                    <span className="resolved-label">{t('profile.label.capacity')}</span>
                     <strong className="resolved-value">
-                      {formatNumber(profile.resolved.capacity_ah, 1)} Ah
+                      {formatNumber(profile.resolved.capacity_ah, 1, '—', locale)} {ahUnit}
                     </strong>
                   </div>
                   <div className="resolved-item">
-                    <span className="resolved-label">Full charge voltage</span>
+                    <span className="resolved-label">{t('profile.label.fullCharge')}</span>
                     <strong className="resolved-value">
-                      {formatNumber(profile.resolved.full_charge_voltage, 2)} V
+                      {formatNumber(profile.resolved.full_charge_voltage, 2, '—', locale)}{' '}
+                      {voltUnit}
                     </strong>
                   </div>
                   <div className="resolved-item">
-                    <span className="resolved-label">Cutoff voltage</span>
+                    <span className="resolved-label">{t('profile.label.cutoff')}</span>
                     <strong className="resolved-value">
-                      {formatNumber(profile.resolved.cutoff_voltage, 2)} V
+                      {formatNumber(profile.resolved.cutoff_voltage, 2, '—', locale)} {voltUnit}
                     </strong>
                   </div>
                   <div className="resolved-item">
-                    <span className="resolved-label">Charge efficiency</span>
+                    <span className="resolved-label">{t('profile.label.efficiency')}</span>
                     <strong className="resolved-value">
-                      {formatNumber(profile.resolved.charge_efficiency, 2)}
+                      {formatNumber(profile.resolved.charge_efficiency, 2, '—', locale)}
                     </strong>
                   </div>
                   <div className="resolved-item">
-                    <span className="resolved-label">Tail current</span>
+                    <span className="resolved-label">{t('profile.label.tailCurrent')}</span>
                     <strong className="resolved-value">
-                      {formatNumber(profile.resolved.tail_current_amps, 2)} A
+                      {formatNumber(profile.resolved.tail_current_amps, 2, '—', locale)} {ampUnit}
                     </strong>
                   </div>
                   <div className="resolved-item">
-                    <span className="resolved-label">Internal resistance</span>
+                    <span className="resolved-label">{t('profile.label.internalResistance')}</span>
                     <strong className="resolved-value">
-                      {formatNumber(profile.resolved.internal_resistance_ohms, 4)} Ω
+                      {formatNumber(profile.resolved.internal_resistance_ohms, 4, '—', locale)}{' '}
+                      {ohmUnit}
                     </strong>
                   </div>
                 </div>
@@ -432,12 +423,9 @@ export function ProfileDrawer({
                 <div className="section-heading-row">
                   <div>
                     <h3 id="overrides-title" className="section-title">
-                      Overrides
+                      {t('drawer.overrides.title')}
                     </h3>
-                    <p className="section-subtitle">
-                      Leave numeric fields blank to inherit the resolved default. Chemistry
-                      &ldquo;Auto-detect&rdquo; resets detection.
-                    </p>
+                    <p className="section-subtitle">{t('drawer.overrides.subtitle')}</p>
                   </div>
                 </div>
 
@@ -445,15 +433,19 @@ export function ProfileDrawer({
                   <div className="inline-alert inline-alert-error" role="alert">
                     {error}
                     <button type="button" className="link-btn" onClick={onRetry}>
-                      Retry
+                      {t('common.retry')}
                     </button>
                   </div>
                 ) : null}
 
-                <form className="profile-form" onSubmit={(event) => void handleSubmit(event)} noValidate>
+                <form
+                  className="profile-form"
+                  onSubmit={(event) => void handleSubmit(event)}
+                  noValidate
+                >
                   <div className="form-grid-two">
                     <div className="form-field">
-                      <label htmlFor="profile-chemistry">Chemistry</label>
+                      <label htmlFor="profile-chemistry">{t('drawer.chemistry')}</label>
                       <span className="select-shell">
                         <select
                           id="profile-chemistry"
@@ -464,17 +456,17 @@ export function ProfileDrawer({
                           }
                           disabled={saving}
                         >
-                          <option value="auto">Auto-detect (fallback AGM)</option>
-                          <option value="lifepo4">LiFePO4</option>
-                          <option value="agm">AGM</option>
-                          <option value="gel">Gel</option>
-                          <option value="li_ion">Li-ion</option>
+                          <option value="auto">{t('drawer.chemistry.auto')}</option>
+                          <option value="lifepo4">{t('drawer.chemistry.lifepo4')}</option>
+                          <option value="agm">{t('drawer.chemistry.agm')}</option>
+                          <option value="gel">{t('drawer.chemistry.gel')}</option>
+                          <option value="li_ion">{t('drawer.chemistry.liIon')}</option>
                         </select>
                       </span>
                     </div>
 
                     <div className="form-field">
-                      <label htmlFor="profile-nominal-voltage">Nominal voltage</label>
+                      <label htmlFor="profile-nominal-voltage">{t('drawer.nominalVoltage')}</label>
                       <span className="select-shell">
                         <select
                           id="profile-nominal-voltage"
@@ -488,21 +480,23 @@ export function ProfileDrawer({
                           }
                           disabled={saving}
                         >
-                          <option value="">Auto (infer from voltage)</option>
-                          <option value="12">12 V</option>
-                          <option value="24">24 V</option>
-                          <option value="48">48 V</option>
+                          <option value="">{t('drawer.nominalVoltage.auto')}</option>
+                          <option value="12">12 {voltUnit}</option>
+                          <option value="24">24 {voltUnit}</option>
+                          <option value="48">48 {voltUnit}</option>
                         </select>
                       </span>
                       <span className="field-hint">
-                        Resolved: {profile.resolved.nominal_voltage} V
+                        {t('drawer.resolved', {
+                          value: `${profile.resolved.nominal_voltage} ${voltUnit}`,
+                        })}
                       </span>
                     </div>
                   </div>
 
                   <div className="form-grid-two">
                     <div className="form-field">
-                      <label htmlFor="profile-capacity">Capacity (Ah)</label>
+                      <label htmlFor="profile-capacity">{t('drawer.capacity')}</label>
                       <input
                         id="profile-capacity"
                         className={`text-input ${fieldErrors.capacityAh ? 'input-invalid' : ''}`}
@@ -512,19 +506,21 @@ export function ProfileDrawer({
                         step="any"
                         value={form.capacityAh}
                         onChange={(event) => updateField('capacityAh', event.target.value)}
-                        placeholder={`Default: ${formatNumber(profile.resolved.capacity_ah, 1)} Ah`}
+                        placeholder={t('drawer.capacity.placeholder', {
+                          value: formatNumber(profile.resolved.capacity_ah, 1, '—', locale),
+                        })}
                         disabled={saving}
                         aria-invalid={Boolean(fieldErrors.capacityAh)}
                       />
                       {fieldErrors.capacityAh ? (
-                        <span className="field-error">{fieldErrors.capacityAh}</span>
+                        <span className="field-error">{t(fieldErrors.capacityAh)}</span>
                       ) : (
-                        <span className="field-hint">Must be greater than 0.</span>
+                        <span className="field-hint">{t('drawer.capacity.hint')}</span>
                       )}
                     </div>
 
                     <div className="form-field">
-                      <label htmlFor="profile-efficiency">Charge efficiency (0.5–1.0)</label>
+                      <label htmlFor="profile-efficiency">{t('drawer.efficiency')}</label>
                       <input
                         id="profile-efficiency"
                         className={`text-input ${fieldErrors.chargeEfficiency ? 'input-invalid' : ''}`}
@@ -535,21 +531,23 @@ export function ProfileDrawer({
                         step="0.01"
                         value={form.chargeEfficiency}
                         onChange={(event) => updateField('chargeEfficiency', event.target.value)}
-                        placeholder={`Default: ${formatNumber(profile.resolved.charge_efficiency, 2)}`}
+                        placeholder={t('drawer.efficiency.placeholder', {
+                          value: formatNumber(profile.resolved.charge_efficiency, 2, '—', locale),
+                        })}
                         disabled={saving}
                         aria-invalid={Boolean(fieldErrors.chargeEfficiency)}
                       />
                       {fieldErrors.chargeEfficiency ? (
-                        <span className="field-error">{fieldErrors.chargeEfficiency}</span>
+                        <span className="field-error">{t(fieldErrors.chargeEfficiency)}</span>
                       ) : (
-                        <span className="field-hint">Applied while charging.</span>
+                        <span className="field-hint">{t('drawer.efficiency.hint')}</span>
                       )}
                     </div>
                   </div>
 
                   <div className="form-grid-two">
                     <div className="form-field">
-                      <label htmlFor="profile-full-charge">Full charge voltage (V)</label>
+                      <label htmlFor="profile-full-charge">{t('drawer.fullCharge')}</label>
                       <input
                         id="profile-full-charge"
                         className={`text-input ${fieldErrors.fullChargeVoltage ? 'input-invalid' : ''}`}
@@ -559,21 +557,26 @@ export function ProfileDrawer({
                         step="0.01"
                         value={form.fullChargeVoltage}
                         onChange={(event) => updateField('fullChargeVoltage', event.target.value)}
-                        placeholder={`Default: ${formatNumber(profile.resolved.full_charge_voltage, 2)} V`}
+                        placeholder={t('drawer.fullCharge.placeholder', {
+                          value: formatNumber(
+                            profile.resolved.full_charge_voltage,
+                            2,
+                            '—',
+                            locale,
+                          ),
+                        })}
                         disabled={saving}
                         aria-invalid={Boolean(fieldErrors.fullChargeVoltage)}
                       />
                       {fieldErrors.fullChargeVoltage ? (
-                        <span className="field-error">{fieldErrors.fullChargeVoltage}</span>
+                        <span className="field-error">{t(fieldErrors.fullChargeVoltage)}</span>
                       ) : (
-                        <span className="field-hint">
-                          Must be greater than cutoff voltage.
-                        </span>
+                        <span className="field-hint">{t('drawer.fullCharge.hint')}</span>
                       )}
                     </div>
 
                     <div className="form-field">
-                      <label htmlFor="profile-cutoff">Cutoff voltage (V)</label>
+                      <label htmlFor="profile-cutoff">{t('drawer.cutoff')}</label>
                       <input
                         id="profile-cutoff"
                         className={`text-input ${fieldErrors.cutoffVoltage ? 'input-invalid' : ''}`}
@@ -583,21 +586,23 @@ export function ProfileDrawer({
                         step="0.01"
                         value={form.cutoffVoltage}
                         onChange={(event) => updateField('cutoffVoltage', event.target.value)}
-                        placeholder={`Default: ${formatNumber(profile.resolved.cutoff_voltage, 2)} V`}
+                        placeholder={t('drawer.cutoff.placeholder', {
+                          value: formatNumber(profile.resolved.cutoff_voltage, 2, '—', locale),
+                        })}
                         disabled={saving}
                         aria-invalid={Boolean(fieldErrors.cutoffVoltage)}
                       />
                       {fieldErrors.cutoffVoltage ? (
-                        <span className="field-error">{fieldErrors.cutoffVoltage}</span>
+                        <span className="field-error">{t(fieldErrors.cutoffVoltage)}</span>
                       ) : (
-                        <span className="field-hint">Lower discharge threshold.</span>
+                        <span className="field-hint">{t('drawer.cutoff.hint')}</span>
                       )}
                     </div>
                   </div>
 
                   <div className="form-grid-two">
                     <div className="form-field">
-                      <label htmlFor="profile-tail-current">Tail current (A)</label>
+                      <label htmlFor="profile-tail-current">{t('drawer.tailCurrent')}</label>
                       <input
                         id="profile-tail-current"
                         className={`text-input ${fieldErrors.tailCurrentAmps ? 'input-invalid' : ''}`}
@@ -607,23 +612,21 @@ export function ProfileDrawer({
                         step="0.1"
                         value={form.tailCurrentAmps}
                         onChange={(event) => updateField('tailCurrentAmps', event.target.value)}
-                        placeholder={`Default: ${formatNumber(profile.resolved.tail_current_amps, 2)} A`}
+                        placeholder={t('drawer.tailCurrent.placeholder', {
+                          value: formatNumber(profile.resolved.tail_current_amps, 2, '—', locale),
+                        })}
                         disabled={saving}
                         aria-invalid={Boolean(fieldErrors.tailCurrentAmps)}
                       />
                       {fieldErrors.tailCurrentAmps ? (
-                        <span className="field-error">{fieldErrors.tailCurrentAmps}</span>
+                        <span className="field-error">{t(fieldErrors.tailCurrentAmps)}</span>
                       ) : (
-                        <span className="field-hint">
-                          Full-charge detection window; must be ≥ 0.
-                        </span>
+                        <span className="field-hint">{t('drawer.tailCurrent.hint')}</span>
                       )}
                     </div>
 
                     <div className="form-field">
-                      <label htmlFor="profile-internal-resistance">
-                        Internal resistance (Ω)
-                      </label>
+                      <label htmlFor="profile-internal-resistance">{t('drawer.ir')}</label>
                       <input
                         id="profile-internal-resistance"
                         className={`text-input ${fieldErrors.internalResistanceOhms ? 'input-invalid' : ''}`}
@@ -636,17 +639,21 @@ export function ProfileDrawer({
                         onChange={(event) =>
                           updateField('internalResistanceOhms', event.target.value)
                         }
-                        placeholder={`Default: ${formatNumber(profile.resolved.internal_resistance_ohms, 4)} Ω`}
+                        placeholder={t('drawer.ir.placeholder', {
+                          value: formatNumber(
+                            profile.resolved.internal_resistance_ohms,
+                            4,
+                            '—',
+                            locale,
+                          ),
+                        })}
                         disabled={saving}
                         aria-invalid={Boolean(fieldErrors.internalResistanceOhms)}
                       />
                       {fieldErrors.internalResistanceOhms ? (
-                        <span className="field-error">{fieldErrors.internalResistanceOhms}</span>
+                        <span className="field-error">{t(fieldErrors.internalResistanceOhms)}</span>
                       ) : (
-                        <span className="field-hint">
-                          Leave blank to auto-scale by chemistry/voltage/capacity; set 0 to disable
-                          compensation.
-                        </span>
+                        <span className="field-hint">{t('drawer.ir.hint')}</span>
                       )}
                     </div>
                   </div>
@@ -654,7 +661,7 @@ export function ProfileDrawer({
                   {formError ? (
                     <div className="inline-alert inline-alert-error" role="alert">
                       <AlertTriangle size={15} aria-hidden="true" />
-                      {formError}
+                      {t('drawer.error.fixFields')}
                     </div>
                   ) : null}
 
@@ -668,7 +675,7 @@ export function ProfileDrawer({
                   {saved ? (
                     <div className="inline-alert inline-alert-success" role="status">
                       <CheckCircle2 size={15} aria-hidden="true" />
-                      Profile saved. Resolved defaults refreshed.
+                      {t('drawer.saved')}
                     </div>
                   ) : null}
 
@@ -680,7 +687,7 @@ export function ProfileDrawer({
                       disabled={saving}
                     >
                       <RotateCcw size={15} aria-hidden="true" />
-                      Reset
+                      {t('drawer.reset')}
                     </button>
                     <button type="submit" className="btn btn-primary" disabled={saving}>
                       {saving ? (
@@ -688,14 +695,14 @@ export function ProfileDrawer({
                       ) : (
                         <Save size={16} aria-hidden="true" />
                       )}
-                      {saving ? 'Saving…' : 'Save Profile'}
+                      {saving ? t('drawer.saving') : t('drawer.save')}
                     </button>
                   </footer>
                 </form>
               </section>
             </>
           ) : (
-            <div className="panel-state">Battery profile unavailable.</div>
+            <div className="panel-state">{t('profile.unavailable')}</div>
           )}
         </div>
       </aside>

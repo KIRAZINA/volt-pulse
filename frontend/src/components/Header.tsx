@@ -1,10 +1,13 @@
+import { useEffect, useRef, useState } from 'react'
 import {
   AlertTriangle,
   BatteryCharging,
   CheckCircle2,
   ChevronDown,
+  Globe,
   Loader2,
   LogOut,
+  MoreVertical,
   Plus,
   Settings2,
   Trash2,
@@ -13,6 +16,7 @@ import {
 } from 'lucide-react'
 
 import type { Device } from '../api/types'
+import { useI18n } from '../lib/i18nContext'
 
 export type HealthState = 'checking' | 'ok' | 'error'
 
@@ -57,8 +61,36 @@ export function Header({
   hasApiToken,
   onClearApiToken,
 }: HeaderProps) {
+  const { t, locale, setLocale } = useI18n()
+  const [menuOpen, setMenuOpen] = useState(false)
+  const menuRef = useRef<HTMLDivElement | null>(null)
+
   const selectedDevice = devices.find((device) => device.id === selectedDeviceId) ?? null
   const hasSelection = selectedDevice !== null
+
+  useEffect(() => {
+    if (!menuOpen) {
+      return
+    }
+    const handlePointer = (event: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
+        setMenuOpen(false)
+      }
+    }
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setMenuOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', handlePointer)
+    document.addEventListener('keydown', handleKey)
+    return () => {
+      document.removeEventListener('mousedown', handlePointer)
+      document.removeEventListener('keydown', handleKey)
+    }
+  }, [menuOpen])
+
+  const closeMenu = () => setMenuOpen(false)
 
   return (
     <header className="top-shell">
@@ -69,7 +101,7 @@ export function Header({
           </span>
           <div>
             <h1 className="brand-title">Volt Pulse</h1>
-            <p className="brand-subtitle">Inverter telemetry console</p>
+            <p className="brand-subtitle">{t('header.subtitle')}</p>
           </div>
         </div>
 
@@ -78,7 +110,7 @@ export function Header({
             className={`status-pill status-${health}`}
             role="status"
             aria-live="polite"
-            title="FastAPI backend readiness"
+            title={t('header.backend.title')}
           >
             {health === 'ok' ? (
               <CheckCircle2 size={14} aria-hidden="true" />
@@ -87,10 +119,14 @@ export function Header({
             ) : (
               <Loader2 size={14} className="spin" aria-hidden="true" />
             )}
-            Backend {health === 'checking' ? 'checking' : health}
+            {health === 'ok'
+              ? t('header.backend.ok')
+              : health === 'error'
+                ? t('header.backend.error')
+                : t('header.backend.checking')}
           </span>
 
-          <label className="switch-control" title="Reload dashboard data every 15 seconds">
+          <label className="switch-control" title={t('header.autoRefresh.title')}>
             <input
               type="checkbox"
               checked={autoRefresh}
@@ -100,7 +136,7 @@ export function Header({
               <span className="switch-thumb" />
             </span>
             <span className="switch-label">
-              Auto-refresh <span className="switch-interval">15s</span>
+              {t('header.autoRefresh')} <span className="switch-interval">15s</span>
               {autoRefresh && refreshing ? <Loader2 size={12} className="spin" /> : null}
             </span>
           </label>
@@ -110,7 +146,7 @@ export function Header({
       <div className="toolbar">
         <div className="toolbar-group toolbar-device">
           <label className="field-inline" htmlFor="device-selector">
-            <span className="field-inline-label">Device</span>
+            <span className="field-inline-label">{t('header.device')}</span>
             <span className="select-shell">
               <select
                 id="device-selector"
@@ -119,22 +155,17 @@ export function Header({
                 onChange={(event) => onSelectDevice(event.target.value)}
                 disabled={devices.length === 0}
               >
-                {devices.length === 0 ? <option value="">No devices registered</option> : null}
+                {devices.length === 0 ? <option value="">{t('header.noDevices')}</option> : null}
                 {devices.map((device) => (
                   <option key={device.id} value={device.id}>
                     {device.name} · {device.provider}
-                    {device.is_active ? '' : ' (inactive)'}
+                    {device.is_active ? '' : t('header.inactiveSuffix')}
                   </option>
                 ))}
               </select>
               <ChevronDown className="select-chevron" size={16} aria-hidden="true" />
             </span>
           </label>
-
-          <button type="button" className="btn btn-secondary" onClick={onOpenAddDevice}>
-            <Plus size={16} aria-hidden="true" />
-            Add Device
-          </button>
         </div>
 
         <div className="toolbar-group toolbar-actions">
@@ -149,40 +180,128 @@ export function Header({
             ) : (
               <BatteryCharging size={16} aria-hidden="true" />
             )}
-            {polling ? 'Polling…' : 'Poll Now'}
+            {polling ? t('header.polling') : t('header.pollNow')}
           </button>
 
-          <button
-            type="button"
-            className="btn btn-secondary"
-            onClick={onOpenProfile}
-            disabled={!hasSelection}
-          >
-            <Settings2 size={16} aria-hidden="true" />
-            Battery Profile
-          </button>
-
-          <button
-            type="button"
-            className="btn btn-ghost-danger"
-            onClick={onRequestDelete}
-            disabled={!hasSelection || deleting}
-          >
-            <Trash2 size={16} aria-hidden="true" />
-            Delete
-          </button>
-
-          {hasApiToken ? (
+          <div className="lang-toggle" role="group" aria-label={t('header.language')}>
             <button
               type="button"
-              className="btn btn-secondary"
-              onClick={onClearApiToken}
-              title="Remove the saved API token from this browser"
+              className={`lang-btn ${locale === 'uk' ? 'lang-btn-active' : ''}`}
+              aria-pressed={locale === 'uk'}
+              onClick={() => setLocale('uk')}
+              title={t('header.language.title')}
             >
-              <LogOut size={16} aria-hidden="true" />
-              Log out / Clear token
+              {t('header.language.uk')}
             </button>
-          ) : null}
+            <button
+              type="button"
+              className={`lang-btn ${locale === 'en' ? 'lang-btn-active' : ''}`}
+              aria-pressed={locale === 'en'}
+              onClick={() => setLocale('en')}
+              title={t('header.language.title')}
+            >
+              {t('header.language.en')}
+            </button>
+          </div>
+
+          <div className="menu-wrap" ref={menuRef}>
+            <button
+              type="button"
+              className="btn btn-secondary menu-trigger"
+              onClick={() => setMenuOpen((open) => !open)}
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              aria-label={t('header.menu')}
+              title={t('header.menu.title')}
+            >
+              <MoreVertical size={16} aria-hidden="true" />
+              <span className="menu-trigger-label">{t('header.menu')}</span>
+            </button>
+
+            {menuOpen ? (
+              <div className="menu-panel" role="menu">
+                <button
+                  type="button"
+                  className="menu-item"
+                  role="menuitem"
+                  onClick={() => {
+                    closeMenu()
+                    onOpenAddDevice()
+                  }}
+                >
+                  <Plus size={15} aria-hidden="true" />
+                  {t('header.addDevice')}
+                </button>
+                <button
+                  type="button"
+                  className="menu-item"
+                  role="menuitem"
+                  disabled={!hasSelection}
+                  onClick={() => {
+                    closeMenu()
+                    onOpenProfile()
+                  }}
+                >
+                  <Settings2 size={15} aria-hidden="true" />
+                  {t('header.batteryProfile')}
+                </button>
+                <button
+                  type="button"
+                  className="menu-item menu-item-danger"
+                  role="menuitem"
+                  disabled={!hasSelection || deleting}
+                  onClick={() => {
+                    closeMenu()
+                    onRequestDelete()
+                  }}
+                >
+                  <Trash2 size={15} aria-hidden="true" />
+                  {t('header.delete')}
+                </button>
+                {hasApiToken ? (
+                  <>
+                    <span className="menu-divider" aria-hidden="true" />
+                    <button
+                      type="button"
+                      className="menu-item"
+                      role="menuitem"
+                      title={t('header.logout.title')}
+                      onClick={() => {
+                        closeMenu()
+                        onClearApiToken()
+                      }}
+                    >
+                      <LogOut size={15} aria-hidden="true" />
+                      {t('header.logout')}
+                    </button>
+                  </>
+                ) : null}
+                <span className="menu-divider" aria-hidden="true" />
+                <div className="menu-lang" role="group" aria-label={t('header.language')}>
+                  <Globe size={15} aria-hidden="true" />
+                  <span>{t('header.language')}</span>
+                  <div className="lang-toggle lang-toggle-sm">
+                    <button
+                      type="button"
+                      className={`lang-btn ${locale === 'uk' ? 'lang-btn-active' : ''}`}
+                      aria-pressed={locale === 'uk'}
+                      onClick={() => setLocale('uk')}
+                    >
+                      {t('header.language.uk')}
+                    </button>
+                    <button
+                      type="button"
+                      className={`lang-btn ${locale === 'en' ? 'lang-btn-active' : ''}`}
+                      aria-pressed={locale === 'en'}
+                      onClick={() => setLocale('en')}
+                    >
+                      {t('header.language.en')}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : null}
+          </div>
         </div>
       </div>
 
@@ -190,10 +309,8 @@ export function Header({
         <div className="confirm-bar" role="alert">
           <AlertTriangle size={18} className="confirm-icon" aria-hidden="true" />
           <div className="confirm-copy">
-            <strong>Delete “{selectedDevice.name}”?</strong>
-            <span>
-              This permanently removes the device, battery profile, telemetry history, and events.
-            </span>
+            <strong>{t('delete.title', { name: selectedDevice.name })}</strong>
+            <span>{t('delete.body')}</span>
           </div>
           <div className="confirm-actions">
             <button
@@ -202,7 +319,7 @@ export function Header({
               onClick={onCancelDelete}
               disabled={deleting}
             >
-              Cancel
+              {t('common.cancel')}
             </button>
             <button
               type="button"
@@ -215,32 +332,33 @@ export function Header({
               ) : (
                 <Trash2 size={14} aria-hidden="true" />
               )}
-              {deleting ? 'Deleting…' : 'Confirm delete'}
+              {deleting ? t('delete.deleting') : t('delete.confirm')}
             </button>
           </div>
         </div>
       ) : null}
 
       {selectedDevice ? (
-        <div className="device-meta-strip" aria-label="Selected device details">
+        <div className="device-meta-strip" aria-label={t('header.device')}>
           <span className={`device-state-dot ${selectedDevice.is_active ? 'active' : 'inactive'}`} />
           <span className="device-meta-name">{selectedDevice.name}</span>
           <span className="meta-pill">{selectedDevice.provider}</span>
           <span className="meta-item">
-            <span className="meta-label">External ID</span> {selectedDevice.external_device_id}
+            <span className="meta-label">{t('meta.externalId')}</span>{' '}
+            {selectedDevice.external_device_id}
           </span>
           {selectedDevice.model ? (
             <span className="meta-item">
-              <span className="meta-label">Model</span> {selectedDevice.model}
+              <span className="meta-label">{t('meta.model')}</span> {selectedDevice.model}
             </span>
           ) : null}
           {selectedDevice.serial_number ? (
             <span className="meta-item">
-              <span className="meta-label">Serial</span> {selectedDevice.serial_number}
+              <span className="meta-label">{t('meta.serial')}</span> {selectedDevice.serial_number}
             </span>
           ) : null}
           <span className={`meta-item meta-state ${selectedDevice.is_active ? '' : 'inactive'}`}>
-            {selectedDevice.is_active ? 'Active' : 'Polling paused'}
+            {selectedDevice.is_active ? t('meta.active') : t('meta.paused')}
           </span>
         </div>
       ) : null}

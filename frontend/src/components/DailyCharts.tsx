@@ -25,6 +25,7 @@ import {
   withGapMarkers,
 } from '../lib/daily'
 import { formatNumber } from '../lib/format'
+import { useI18n } from '../lib/i18nContext'
 
 interface DailyChartsProps {
   report: DailyReport | null
@@ -77,6 +78,7 @@ export function DailyCharts({
   sendMessage,
   sendError,
 }: DailyChartsProps) {
+  const { t, locale } = useI18n()
   const timeZone = report?.timezone ?? DAILY_TZ
   const rawPoints = useMemo(
     () => (report ? toChartPoints(report.points, timeZone) : []),
@@ -84,13 +86,10 @@ export function DailyCharts({
   )
   const points = useMemo(() => withGapMarkers(rawPoints), [rawPoints])
   const singlePoint = useMemo(() => hasSinglePoint(rawPoints), [rawPoints])
-  const consumption = useMemo(() => consumptionInfo(rawPoints), [rawPoints])
+  const consumption = useMemo(() => consumptionInfo(rawPoints, locale), [rawPoints, locale])
   const bands = useMemo(() => buildGridBands(points), [points])
   const bounds = useMemo(() => dailyBounds(report), [report])
-  const ticks = useMemo(
-    () => (bounds ? buildTimeTicks(bounds[0], bounds[1]) : []),
-    [bounds],
-  )
+  const ticks = useMemo(() => (bounds ? buildTimeTicks(bounds[0], bounds[1]) : []), [bounds])
   const xDomain: [number, number] | ['dataMin', 'dataMax'] = bounds ?? ['dataMin', 'dataMax']
   const tickFormatter = (value: number) => localHourLabel(Number(value), timeZone)
   const labelFormatter = (value: unknown) =>
@@ -100,15 +99,17 @@ export function DailyCharts({
   const usesWatts = consumption.hasMeasured || consumption.hasEstimated
   const usesPercent = consumption.hasPercent
   const usesSecondaryPercent = usesWatts && usesPercent
-  const primarySuffix = usesWatts ? 'W' : usesPercent ? '%' : ''
+  const wattUnit = locale === 'uk' ? 'Вт' : 'W'
+  const voltUnit = locale === 'uk' ? 'В' : 'V'
+  const primarySuffix = usesWatts ? wattUnit : usesPercent ? '%' : ''
   const sendDisabled = sending || loading || !report
 
   return (
-    <section className="daily-charts" aria-label="Daily consumption and grid charts">
+    <section className="daily-charts" aria-label={t('daily.title')}>
       <header className="daily-charts-toolbar">
         <div className="daily-charts-title">
           <CalendarDays size={16} aria-hidden="true" />
-          <h2 className="panel-title">Daily Consumption &amp; Grid</h2>
+          <h2 className="panel-title">{t('daily.title')}</h2>
         </div>
         <div className="daily-charts-controls">
           <input
@@ -116,25 +117,21 @@ export function DailyCharts({
             className="text-input date-input"
             value={date}
             onChange={(event) => onDateChange(event.target.value)}
-            aria-label="Chart date"
+            aria-label={t('daily.date.aria')}
           />
           <button
             type="button"
             className="btn btn-secondary btn-sm"
             onClick={() => void onSendTelegram()}
             disabled={sendDisabled}
-            title={
-              sendDisabled && !sending
-                ? 'Load a daily report before sending it to Telegram'
-                : undefined
-            }
+            title={sendDisabled && !sending ? t('daily.send.disabledTitle') : undefined}
           >
             {sending ? (
               <Loader2 size={14} className="spin" aria-hidden="true" />
             ) : (
               <Send size={14} aria-hidden="true" />
             )}
-            {sending ? 'Sending…' : `Send Chart for ${date} to Telegram`}
+            {sending ? t('daily.sending') : t('daily.send', { date })}
           </button>
         </div>
       </header>
@@ -155,7 +152,7 @@ export function DailyCharts({
           <span className="panel-state-icon" aria-hidden="true">
             <Loader2 size={20} className="spin" />
           </span>
-          <strong>Loading daily charts…</strong>
+          <strong>{t('daily.loading')}</strong>
         </div>
       ) : error && !report ? (
         <div className="panel-state panel-state-error">
@@ -167,7 +164,7 @@ export function DailyCharts({
             <header className="panel-head chart-head">
               <div className="panel-title-group">
                 <div>
-                  <h3 className="panel-title">Consumption</h3>
+                  <h3 className="panel-title">{t('daily.consumption.title')}</h3>
                   <p className="panel-subtitle">{consumption.subtitle}</p>
                 </div>
               </div>
@@ -175,7 +172,7 @@ export function DailyCharts({
             </header>
             <div className="chart-body">
               {points.length === 0 ? (
-                <div className="chart-state">No telemetry for this day.</div>
+                <div className="chart-state">{t('daily.noTelemetry')}</div>
               ) : (
                 <ResponsiveContainer width="100%" height={240}>
                   <ComposedChart
@@ -201,7 +198,9 @@ export function DailyCharts({
                       axisLine={false}
                       tickLine={false}
                       width={46}
-                      tickFormatter={(value: number) => formatNumber(value, 0) + primarySuffix}
+                      tickFormatter={(value: number) =>
+                        formatNumber(value, 0, '—', locale) + primarySuffix
+                      }
                     />
                     {usesSecondaryPercent ? (
                       <YAxis
@@ -212,7 +211,7 @@ export function DailyCharts({
                         axisLine={false}
                         tickLine={false}
                         width={40}
-                        tickFormatter={(value: number) => `${formatNumber(value, 0)}%`}
+                        tickFormatter={(value: number) => `${formatNumber(value, 0, '—', locale)}%`}
                       />
                     ) : null}
                     <Tooltip
@@ -224,7 +223,7 @@ export function DailyCharts({
                       <Area
                         type="monotone"
                         dataKey="measuredWatts"
-                        name="Consumption (W)"
+                        name={t('daily.series.measured')}
                         yAxisId="primary"
                         stroke={COLORS.consumption}
                         fill={COLORS.consumption}
@@ -239,7 +238,7 @@ export function DailyCharts({
                       <Area
                         type="monotone"
                         dataKey="estimatedWatts"
-                        name="Estimated consumption (~W)"
+                        name={t('daily.series.estimated')}
                         yAxisId="primary"
                         stroke={COLORS.estimated}
                         fill={COLORS.estimated}
@@ -255,7 +254,7 @@ export function DailyCharts({
                       <Line
                         type="monotone"
                         dataKey="loadPercent"
-                        name="Load % fallback"
+                        name={t('daily.series.loadPercentFallback')}
                         yAxisId="percent"
                         stroke={COLORS.percent}
                         strokeWidth={2}
@@ -270,7 +269,7 @@ export function DailyCharts({
                       <Area
                         type="monotone"
                         dataKey="loadPercent"
-                        name="Load %"
+                        name={t('daily.series.loadPercent')}
                         yAxisId="primary"
                         stroke={COLORS.consumption}
                         fill={COLORS.consumption}
@@ -291,16 +290,14 @@ export function DailyCharts({
             <header className="panel-head chart-head">
               <div className="panel-title-group">
                 <div>
-                  <h3 className="panel-title">Grid Power &amp; Voltage</h3>
-                  <p className="panel-subtitle">
-                    Central grid voltage with ON / OFF bands
-                  </p>
+                  <h3 className="panel-title">{t('daily.grid.title')}</h3>
+                  <p className="panel-subtitle">{t('daily.grid.subtitle')}</p>
                 </div>
               </div>
             </header>
             <div className="chart-body">
               {points.length === 0 ? (
-                <div className="chart-state">No telemetry for this day.</div>
+                <div className="chart-state">{t('daily.noTelemetry')}</div>
               ) : (
                 <ResponsiveContainer width="100%" height={240}>
                   <ComposedChart
@@ -325,7 +322,9 @@ export function DailyCharts({
                       axisLine={false}
                       tickLine={false}
                       width={46}
-                      tickFormatter={(value: number) => `${formatNumber(value, 0)}V`}
+                      tickFormatter={(value: number) =>
+                        `${formatNumber(value, 0, '—', locale)}${voltUnit}`
+                      }
                     />
                     <Tooltip
                       contentStyle={TOOLTIP_STYLE}
@@ -345,7 +344,7 @@ export function DailyCharts({
                     <Line
                       type="monotone"
                       dataKey="gridVoltage"
-                      name="Grid voltage (V)"
+                      name={t('daily.series.gridVoltage')}
                       stroke={COLORS.voltage}
                       strokeWidth={2.4}
                       connectNulls={false}
@@ -360,19 +359,24 @@ export function DailyCharts({
           </article>
         </div>
       ) : (
-        <div className="panel-state">Daily charts unavailable.</div>
+        <div className="panel-state">{t('daily.unavailable')}</div>
       )}
 
       {report ? (
         <p className="daily-charts-summary">
-          Outages: {report.summary.outage_count} ·{' '}
-          {formatNumber(report.summary.outage_minutes, 0)} min · Grid{' '}
-          {report.summary.grid_voltage_min !== null && report.summary.grid_voltage_max !== null
-            ? `${formatNumber(report.summary.grid_voltage_min, 0)}–${formatNumber(
-                report.summary.grid_voltage_max,
-                0,
-              )} V`
-            : 'n/a'}
+          {t('daily.summary', {
+            count: report.summary.outage_count,
+            minutes: formatNumber(report.summary.outage_minutes, 0, '—', locale),
+            range:
+              report.summary.grid_voltage_min !== null && report.summary.grid_voltage_max !== null
+                ? `${formatNumber(report.summary.grid_voltage_min, 0, '—', locale)}–${formatNumber(
+                    report.summary.grid_voltage_max,
+                    0,
+                    '—',
+                    locale,
+                  )} ${voltUnit}`
+                : t('daily.summary.noGrid'),
+          })}
         </p>
       ) : null}
     </section>

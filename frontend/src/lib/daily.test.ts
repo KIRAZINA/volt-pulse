@@ -249,6 +249,22 @@ describe('consumptionInfo', () => {
     expect(info.hasPercent).toBe(true)
     expect(info.subtitle).toBe('Apartment consumption (W) + load % fallback')
   })
+
+  it('localizes badges and subtitles for Ukrainian', () => {
+    expect(consumptionInfo([chartPoint({ measuredWatts: 250 })], 'uk')).toMatchObject({
+      badge: 'Виміряно Вт',
+      subtitle: 'Споживання квартири (Вт)',
+    })
+    expect(consumptionInfo([chartPoint({ estimatedWatts: 120 })], 'uk')).toMatchObject({
+      badge: 'Оцінка Вт',
+      subtitle: 'Споживання квартири (~Вт, оцінка)',
+    })
+    expect(consumptionInfo([chartPoint({ loadPercent: 42 })], 'uk')).toMatchObject({
+      badge: '% навантаження',
+      subtitle: 'Навантаження у % від номіналу інвертора',
+    })
+    expect(consumptionInfo([chartPoint()], 'uk').badge).toBe('Немає даних')
+  })
 })
 
 describe('buildGridBands', () => {

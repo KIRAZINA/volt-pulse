@@ -1,4 +1,5 @@
 import type { DailyPoint, DailyReport, GridState } from '../api/types'
+import { type Locale, type MessageKey, translate } from './i18n'
 
 export const DAILY_TZ = 'Europe/Kyiv'
 // Mirrors MAX_SEGMENT_GAP_SECONDS in backend/app/domain/daily.py.
@@ -147,7 +148,10 @@ export function withGapMarkers(
   return chartPoints
 }
 
-export function consumptionInfo(points: DailyChartPoint[]): ConsumptionInfo {
+export function consumptionInfo(
+  points: DailyChartPoint[],
+  locale: Locale = 'en',
+): ConsumptionInfo {
   const hasMeasured = points.some((point) => point.measuredWatts !== null)
   const hasEstimated = points.some((point) => point.estimatedWatts !== null)
   const hasPercent = points.some((point) => point.loadPercent !== null)
@@ -155,32 +159,39 @@ export function consumptionInfo(points: DailyChartPoint[]): ConsumptionInfo {
   const mode: ConsumptionMode =
     hasWatts && hasPercent ? 'mixed' : hasWatts ? 'watts' : hasPercent ? 'percent' : 'none'
 
-  let badge = 'No data'
+  let badgeKey: MessageKey = 'daily.badge.none'
   if (hasWatts && hasPercent) {
-    badge = 'Mixed W + %'
+    badgeKey = 'daily.badge.mixed'
   } else if (hasMeasured && hasEstimated) {
-    badge = 'Mixed W'
+    badgeKey = 'daily.badge.mixedWatts'
   } else if (hasMeasured) {
-    badge = 'Measured W'
+    badgeKey = 'daily.badge.measured'
   } else if (hasEstimated) {
-    badge = 'Estimated W'
+    badgeKey = 'daily.badge.estimated'
   } else if (hasPercent) {
-    badge = '% load'
+    badgeKey = 'daily.badge.percent'
   }
 
-  let subtitle = 'Apartment consumption (W)'
+  let subtitleKey: MessageKey = 'daily.subtitle.watts'
   if (mode === 'percent') {
-    subtitle = 'Load % of inverter rating'
+    subtitleKey = 'daily.subtitle.percent'
   } else if (mode === 'mixed') {
-    subtitle = 'Apartment consumption (W) + load % fallback'
+    subtitleKey = 'daily.subtitle.mixed'
   } else if (hasMeasured && hasEstimated) {
-    subtitle = 'Apartment consumption (measured + estimated W)'
+    subtitleKey = 'daily.subtitle.measuredEstimated'
   } else if (hasEstimated) {
-    subtitle = 'Apartment consumption (~W estimated)'
+    subtitleKey = 'daily.subtitle.estimated'
   } else if (mode === 'none') {
-    subtitle = 'No consumption data'
+    subtitleKey = 'daily.subtitle.none'
   }
-  return { mode, hasMeasured, hasEstimated, hasPercent, badge, subtitle }
+  return {
+    mode,
+    hasMeasured,
+    hasEstimated,
+    hasPercent,
+    badge: translate(locale, badgeKey),
+    subtitle: translate(locale, subtitleKey),
+  }
 }
 
 /** Return contiguous ON/OFF bands covering every interval between known states. */

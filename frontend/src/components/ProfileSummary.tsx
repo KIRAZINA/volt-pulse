@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
   Gauge,
   Info,
   Loader2,
@@ -16,6 +17,7 @@ import type {
   TelemetryRecalculationResponse,
 } from '../api/types'
 import { chemistryLabel, formatNumber, formatTimestamp } from '../lib/format'
+import { useI18n } from '../lib/i18nContext'
 import { CalibrateSocModal } from './CalibrateSocModal'
 
 interface ProfileSummaryProps {
@@ -39,10 +41,12 @@ export function ProfileSummary({
   onCalibrate,
   onRecalculate,
 }: ProfileSummaryProps) {
+  const { t, locale } = useI18n()
   const [calibrateOpen, setCalibrateOpen] = useState(false)
   const [recalculating, setRecalculating] = useState(false)
   const [recalcMessage, setRecalcMessage] = useState<string | null>(null)
   const [recalcError, setRecalcError] = useState<string | null>(null)
+  const [expanded, setExpanded] = useState(false)
 
   const profileDeviceId = profile?.device_id
 
@@ -51,6 +55,7 @@ export function ProfileSummary({
     setRecalculating(false)
     setRecalcMessage(null)
     setRecalcError(null)
+    setExpanded(false)
   }, [profileDeviceId])
 
   const handleRecalculate = async () => {
@@ -63,11 +68,14 @@ export function ProfileSummary({
     try {
       const result = await onRecalculate()
       if (result.updated_count === 0) {
-        setRecalcMessage('No telemetry samples available to recalculate yet.')
+        setRecalcMessage(t('profile.recalc.none'))
       } else {
-        const noun = result.updated_count === 1 ? 'sample' : 'samples'
         setRecalcMessage(
-          `Recalculated ${result.updated_count} ${noun} using the current battery profile.`,
+          t('profile.recalc.done', {
+            count: result.updated_count,
+            noun:
+              result.updated_count === 1 ? t('profile.recalc.sample') : t('profile.recalc.samples'),
+          }),
         )
       }
     } catch (failure) {
@@ -87,9 +95,9 @@ export function ProfileSummary({
             </span>
             <div>
               <h2 id="profile-summary-title" className="panel-title">
-                Battery Profile
+                {t('profile.title')}
               </h2>
-              <p className="panel-subtitle">Resolved parameters used by the SoC engine</p>
+              <p className="panel-subtitle">{t('profile.subtitle')}</p>
             </div>
           </div>
           <div className="panel-actions">
@@ -104,7 +112,7 @@ export function ProfileSummary({
               ) : (
                 <RefreshCw size={14} aria-hidden="true" />
               )}
-              {recalculating ? 'Recalculating…' : 'Recalculate History'}
+              {recalculating ? t('profile.recalculating') : t('profile.recalculate')}
             </button>
             <button
               type="button"
@@ -113,7 +121,7 @@ export function ProfileSummary({
               disabled={!profile && loading}
             >
               <Gauge size={14} aria-hidden="true" />
-              Calibrate SoC
+              {t('profile.calibrate')}
             </button>
             <button
               type="button"
@@ -122,7 +130,7 @@ export function ProfileSummary({
               disabled={!profile && loading}
             >
               <Settings2 size={14} aria-hidden="true" />
-              Edit Profile
+              {t('profile.edit')}
             </button>
           </div>
         </header>
@@ -132,13 +140,13 @@ export function ProfileSummary({
             <span className="panel-state-icon" aria-hidden="true">
               <Loader2 size={20} className="spin" />
             </span>
-            <strong>Loading battery profile…</strong>
+            <strong>{t('profile.loading')}</strong>
           </div>
         ) : error && !profile ? (
           <div className="panel-state panel-state-error">
             <p>{error}</p>
             <button type="button" className="btn btn-secondary btn-sm" onClick={onRetry}>
-              Retry
+              {t('common.retry')}
             </button>
           </div>
         ) : profile ? (
@@ -147,107 +155,130 @@ export function ProfileSummary({
               <div className="source-note source-placeholder">
                 <Info size={16} aria-hidden="true" />
                 <p>
-                  <strong>Placeholder voltage:</strong> resolved with{' '}
-                  {formatNumber(profile.observed_voltage_used, 1)} V because no telemetry has been
-                  recorded yet. Defaults refresh from the latest sample after a poll.
+                  {t('profile.placeholder', {
+                    voltage: formatNumber(profile.observed_voltage_used, 1, '—', locale),
+                  })}
                 </p>
               </div>
             ) : (
               <div className="source-note source-live">
                 <CheckCircle2 size={16} aria-hidden="true" />
                 <p>
-                  Resolved from latest telemetry voltage{' '}
-                  <strong>{formatNumber(profile.observed_voltage_used, 1)} V</strong>.
+                  {t('profile.resolvedFrom', {
+                    voltage: formatNumber(profile.observed_voltage_used, 1, '—', locale),
+                  })}
                 </p>
               </div>
             )}
 
-            <dl className="resolved-grid">
+            <button
+              type="button"
+              className="profile-expand-toggle"
+              aria-expanded={expanded}
+              onClick={() => setExpanded((value) => !value)}
+            >
+              <ChevronDown
+                size={15}
+                aria-hidden="true"
+                className={expanded ? 'chevron-open' : undefined}
+              />
+              {t('profile.label.chemistry')}: {chemistryLabel(profile.resolved.chemistry, locale)} ·{' '}
+              {profile.resolved.nominal_voltage} {locale === 'uk' ? 'В' : 'V'} ·{' '}
+              {formatNumber(profile.resolved.capacity_ah, 0, '—', locale)}{' '}
+              {locale === 'uk' ? 'А·год' : 'Ah'}
+            </button>
+
+            <dl className={`resolved-grid ${expanded ? '' : 'resolved-grid-collapsed'}`}>
               <div className="resolved-item">
-                <dt className="resolved-label">Chemistry</dt>
+                <dt className="resolved-label">{t('profile.label.chemistry')}</dt>
                 <dd className="resolved-value">
-                  {chemistryLabel(profile.resolved.chemistry)}
+                  {chemistryLabel(profile.resolved.chemistry, locale)}
                   {profile.chemistry === 'auto' ? (
-                    <span className="resolved-tag">auto</span>
+                    <span className="resolved-tag">{t('profile.tag.auto')}</span>
                   ) : (
-                    <span className="resolved-tag override">override</span>
+                    <span className="resolved-tag override">{t('profile.tag.override')}</span>
                   )}
                 </dd>
               </div>
               <div className="resolved-item">
-                <dt className="resolved-label">Nominal voltage</dt>
+                <dt className="resolved-label">{t('profile.label.nominalVoltage')}</dt>
                 <dd className="resolved-value">
-                  {profile.resolved.nominal_voltage} V
+                  {profile.resolved.nominal_voltage} {locale === 'uk' ? 'В' : 'V'}
                   {profile.nominal_voltage === null ? (
-                    <span className="resolved-tag">auto</span>
+                    <span className="resolved-tag">{t('profile.tag.auto')}</span>
                   ) : (
-                    <span className="resolved-tag override">override</span>
+                    <span className="resolved-tag override">{t('profile.tag.override')}</span>
                   )}
                 </dd>
               </div>
               <div className="resolved-item">
-                <dt className="resolved-label">Capacity</dt>
+                <dt className="resolved-label">{t('profile.label.capacity')}</dt>
                 <dd className="resolved-value">
-                  {formatNumber(profile.resolved.capacity_ah, 1)} Ah
+                  {formatNumber(profile.resolved.capacity_ah, 1, '—', locale)}{' '}
+                  {locale === 'uk' ? 'А·год' : 'Ah'}
                   {profile.capacity_ah === null ? (
-                    <span className="resolved-tag">default</span>
+                    <span className="resolved-tag">{t('profile.tag.default')}</span>
                   ) : (
-                    <span className="resolved-tag override">override</span>
+                    <span className="resolved-tag override">{t('profile.tag.override')}</span>
                   )}
                 </dd>
               </div>
               <div className="resolved-item">
-                <dt className="resolved-label">Full charge</dt>
+                <dt className="resolved-label">{t('profile.label.fullCharge')}</dt>
                 <dd className="resolved-value">
-                  {formatNumber(profile.resolved.full_charge_voltage, 2)} V
+                  {formatNumber(profile.resolved.full_charge_voltage, 2, '—', locale)}{' '}
+                  {locale === 'uk' ? 'В' : 'V'}
                   {profile.full_charge_voltage === null ? (
-                    <span className="resolved-tag">default</span>
+                    <span className="resolved-tag">{t('profile.tag.default')}</span>
                   ) : (
-                    <span className="resolved-tag override">override</span>
+                    <span className="resolved-tag override">{t('profile.tag.override')}</span>
                   )}
                 </dd>
               </div>
               <div className="resolved-item">
-                <dt className="resolved-label">Cutoff</dt>
+                <dt className="resolved-label">{t('profile.label.cutoff')}</dt>
                 <dd className="resolved-value">
-                  {formatNumber(profile.resolved.cutoff_voltage, 2)} V
+                  {formatNumber(profile.resolved.cutoff_voltage, 2, '—', locale)}{' '}
+                  {locale === 'uk' ? 'В' : 'V'}
                   {profile.cutoff_voltage === null ? (
-                    <span className="resolved-tag">default</span>
+                    <span className="resolved-tag">{t('profile.tag.default')}</span>
                   ) : (
-                    <span className="resolved-tag override">override</span>
+                    <span className="resolved-tag override">{t('profile.tag.override')}</span>
                   )}
                 </dd>
               </div>
               <div className="resolved-item">
-                <dt className="resolved-label">Charge efficiency</dt>
+                <dt className="resolved-label">{t('profile.label.efficiency')}</dt>
                 <dd className="resolved-value">
-                  {formatNumber(profile.resolved.charge_efficiency, 2)}
+                  {formatNumber(profile.resolved.charge_efficiency, 2, '—', locale)}
                   {profile.charge_efficiency === null ? (
-                    <span className="resolved-tag">default</span>
+                    <span className="resolved-tag">{t('profile.tag.default')}</span>
                   ) : (
-                    <span className="resolved-tag override">override</span>
+                    <span className="resolved-tag override">{t('profile.tag.override')}</span>
                   )}
                 </dd>
               </div>
               <div className="resolved-item">
-                <dt className="resolved-label">Tail current</dt>
+                <dt className="resolved-label">{t('profile.label.tailCurrent')}</dt>
                 <dd className="resolved-value">
-                  {formatNumber(profile.resolved.tail_current_amps, 2)} A
+                  {formatNumber(profile.resolved.tail_current_amps, 2, '—', locale)}{' '}
+                  {locale === 'uk' ? 'А' : 'A'}
                   {profile.tail_current_amps === null ? (
-                    <span className="resolved-tag">default</span>
+                    <span className="resolved-tag">{t('profile.tag.default')}</span>
                   ) : (
-                    <span className="resolved-tag override">override</span>
+                    <span className="resolved-tag override">{t('profile.tag.override')}</span>
                   )}
                 </dd>
               </div>
               <div className="resolved-item">
-                <dt className="resolved-label">Internal resistance</dt>
+                <dt className="resolved-label">{t('profile.label.internalResistance')}</dt>
                 <dd className="resolved-value">
-                  {formatNumber(profile.resolved.internal_resistance_ohms, 4)} Ω
+                  {formatNumber(profile.resolved.internal_resistance_ohms, 4, '—', locale)}{' '}
+                  {locale === 'uk' ? 'Ом' : 'Ω'}
                   {profile.internal_resistance_ohms === null ? (
-                    <span className="resolved-tag">default</span>
+                    <span className="resolved-tag">{t('profile.tag.default')}</span>
                   ) : (
-                    <span className="resolved-tag override">override</span>
+                    <span className="resolved-tag override">{t('profile.tag.override')}</span>
                   )}
                 </dd>
               </div>
@@ -268,11 +299,11 @@ export function ProfileSummary({
             ) : null}
 
             <p className="profile-summary-foot">
-              Profile updated {formatTimestamp(profile.updated_at)}
+              {t('profile.updated', { time: formatTimestamp(profile.updated_at, locale) })}
             </p>
           </div>
         ) : (
-          <div className="panel-state">Battery profile unavailable.</div>
+          <div className="panel-state">{t('profile.unavailable')}</div>
         )}
 
         {calibrateOpen ? (

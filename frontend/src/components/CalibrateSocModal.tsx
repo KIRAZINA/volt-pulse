@@ -3,6 +3,8 @@ import type { FormEvent } from 'react'
 import { AlertTriangle, Gauge, Loader2, X } from 'lucide-react'
 
 import { getErrorMessage } from '../api/client'
+import { formatNumber } from '../lib/format'
+import { useI18n } from '../lib/i18nContext'
 
 interface CalibrateSocModalProps {
   currentSoc: number | null
@@ -22,6 +24,7 @@ export function CalibrateSocModal({
   onClose,
   onCalibrate,
 }: CalibrateSocModalProps) {
+  const { t, locale } = useI18n()
   const [socInput, setSocInput] = useState<string>(() => initialSocInput(currentSoc))
   const [note, setNote] = useState('')
   const [submitting, setSubmitting] = useState(false)
@@ -44,16 +47,16 @@ export function CalibrateSocModal({
     }
     const trimmed = socInput.trim()
     if (!trimmed) {
-      setError('Enter a state of charge between 0 and 100%.')
+      setError(t('calibrate.error.empty'))
       return
     }
     const parsed = Number(trimmed)
     if (!Number.isFinite(parsed)) {
-      setError('State of charge must be a valid number.')
+      setError(t('calibrate.error.number'))
       return
     }
     if (parsed < 0 || parsed > 100) {
-      setError('State of charge must be between 0 and 100%.')
+      setError(t('calibrate.error.range'))
       return
     }
     const trimmedNote = note.trim()
@@ -92,11 +95,9 @@ export function CalibrateSocModal({
             </span>
             <div>
               <h2 id="calibrate-soc-title" className="modal-title">
-                Calibrate SoC
+                {t('calibrate.title')}
               </h2>
-              <p className="modal-subtitle">
-                Anchor the latest telemetry sample at a known state of charge.
-              </p>
+              <p className="modal-subtitle">{t('calibrate.subtitle')}</p>
             </div>
           </div>
           <button
@@ -104,20 +105,17 @@ export function CalibrateSocModal({
             className="icon-btn"
             onClick={onClose}
             disabled={submitting}
-            aria-label="Close calibrate SoC dialog"
+            aria-label={t('calibrate.close.aria')}
           >
             <X size={18} aria-hidden="true" />
           </button>
         </header>
 
         <form className="modal-form" onSubmit={(event) => void handleSubmit(event)} noValidate>
-          <p className="calibrate-hint">
-            The latest sample is marked as a manual calibration and becomes the anchor for future
-            Coulomb counting. You can recalculate history afterwards without losing this anchor.
-          </p>
+          <p className="calibrate-hint">{t('calibrate.hint')}</p>
 
           <div className="form-field">
-            <label htmlFor="calibrate-soc-input">State of charge (%)</label>
+            <label htmlFor="calibrate-soc-input">{t('calibrate.label')}</label>
             <input
               id="calibrate-soc-input"
               className="text-input"
@@ -131,20 +129,20 @@ export function CalibrateSocModal({
                 setSocInput(event.target.value)
                 setError(null)
               }}
-              placeholder="e.g. 62.5"
+              placeholder={t('calibrate.placeholder')}
               disabled={submitting}
               autoFocus
             />
             <span className="field-hint">
               {currentSoc !== null
-                ? `Current calculated SoC: ${formatCurrentSoc(currentSoc)}%.`
-                : 'Enter the battery state of charge between 0 and 100%.'}
+                ? t('calibrate.current', { soc: formatNumber(currentSoc, 1, '—', locale) })
+                : t('calibrate.enter')}
             </span>
           </div>
 
           <div className="form-field">
             <label htmlFor="calibrate-soc-note">
-              Note <span className="optional-tag">optional</span>
+              {t('calibrate.note')} <span className="optional-tag">{t('common.optional')}</span>
             </label>
             <input
               id="calibrate-soc-note"
@@ -153,7 +151,7 @@ export function CalibrateSocModal({
               maxLength={500}
               value={note}
               onChange={(event) => setNote(event.target.value)}
-              placeholder="e.g. Synced with battery BMS reading"
+              placeholder={t('calibrate.notePlaceholder')}
               disabled={submitting}
             />
           </div>
@@ -172,7 +170,7 @@ export function CalibrateSocModal({
               onClick={onClose}
               disabled={submitting}
             >
-              Cancel
+              {t('common.cancel')}
             </button>
             <button type="submit" className="btn btn-primary" disabled={submitting}>
               {submitting ? (
@@ -180,18 +178,11 @@ export function CalibrateSocModal({
               ) : (
                 <Gauge size={16} aria-hidden="true" />
               )}
-              {submitting ? 'Calibrating…' : 'Apply Calibration'}
+              {submitting ? t('calibrating') : t('calibrate.apply')}
             </button>
           </footer>
         </form>
       </section>
     </div>
   )
-}
-
-function formatCurrentSoc(value: number): string {
-  return new Intl.NumberFormat('en-US', {
-    minimumFractionDigits: 1,
-    maximumFractionDigits: 1,
-  }).format(value)
 }

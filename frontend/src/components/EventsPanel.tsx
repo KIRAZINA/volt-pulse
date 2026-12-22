@@ -13,7 +13,7 @@ import {
 import { getErrorMessage, sendTestNotification } from '../api/client'
 import type { DeviceEvent } from '../api/types'
 import { eventTypeLabel, formatTimestamp, severityLabel } from '../lib/format'
-import { detectAlertLocale } from '../lib/locale'
+import { useI18n } from '../lib/i18nContext'
 
 interface EventsPanelProps {
   events: DeviceEvent[]
@@ -37,6 +37,7 @@ function eventIcon(eventType: string) {
 }
 
 export function EventsPanel({ events, error, onRetry }: EventsPanelProps) {
+  const { t, locale } = useI18n()
   const [sendingTest, setSendingTest] = useState(false)
   const [testMessage, setTestMessage] = useState<string | null>(null)
   const [testError, setTestError] = useState<string | null>(null)
@@ -49,11 +50,9 @@ export function EventsPanel({ events, error, onRetry }: EventsPanelProps) {
     setTestMessage(null)
     setTestError(null)
     try {
-      const result = await sendTestNotification(detectAlertLocale())
+      const result = await sendTestNotification(locale)
       setTestMessage(
-        result.sent
-          ? `Test alert sent via ${result.channel}`
-          : 'The notification service did not confirm the test alert.',
+        result.sent ? t('events.testSent', { channel: result.channel }) : t('events.testNotConfirmed'),
       )
     } catch (failure) {
       setTestError(getErrorMessage(failure))
@@ -71,9 +70,9 @@ export function EventsPanel({ events, error, onRetry }: EventsPanelProps) {
           </span>
           <div>
             <h2 id="events-title" className="panel-title">
-              Events Log
+              {t('events.title')}
             </h2>
-            <p className="panel-subtitle">Recent grid, calibration, and battery transitions</p>
+            <p className="panel-subtitle">{t('events.subtitle')}</p>
           </div>
         </div>
         <div className="panel-actions">
@@ -88,9 +87,9 @@ export function EventsPanel({ events, error, onRetry }: EventsPanelProps) {
             ) : (
               <BellRing size={14} aria-hidden="true" />
             )}
-            {sendingTest ? 'Sending...' : 'Send Test Alert'}
+            {sendingTest ? t('events.sendingTest') : t('events.sendTest')}
           </button>
-          <span className="count-pill" aria-label={`${events.length} events`}>
+          <span className="count-pill" aria-label={t('events.count.aria', { count: events.length })}>
             {events.length}
           </span>
         </div>
@@ -114,7 +113,7 @@ export function EventsPanel({ events, error, onRetry }: EventsPanelProps) {
         <div className="panel-state panel-state-error">
           <p>{error}</p>
           <button type="button" className="btn btn-secondary btn-sm" onClick={onRetry}>
-            Retry
+            {t('common.retry')}
           </button>
         </div>
       ) : events.length === 0 ? (
@@ -122,11 +121,8 @@ export function EventsPanel({ events, error, onRetry }: EventsPanelProps) {
           <span className="panel-state-icon" aria-hidden="true">
             <History size={22} />
           </span>
-          <strong>No events recorded yet</strong>
-          <p>
-            Grid loss/restore, full-charge calibration, and low-battery alerts will appear here
-            as telemetry transitions are detected.
-          </p>
+          <strong>{t('events.empty.title')}</strong>
+          <p>{t('events.empty.body')}</p>
         </div>
       ) : (
         <ol className="events-list">
@@ -137,15 +133,17 @@ export function EventsPanel({ events, error, onRetry }: EventsPanelProps) {
               </span>
               <div className="event-content">
                 <div className="event-top">
-                  <span className="event-name">{eventTypeLabel(event.event_type)}</span>
+                  <span className="event-name">{eventTypeLabel(event.event_type, locale)}</span>
                   <span className={`severity-badge severity-${event.severity}`}>
-                    {severityLabel(event.severity)}
+                    {severityLabel(event.severity, locale)}
                   </span>
                 </div>
                 <p className="event-message">{event.message}</p>
                 <div className="event-meta">
                   <code className="event-code">{event.event_type}</code>
-                  <time dateTime={event.timestamp}>{formatTimestamp(event.timestamp)}</time>
+                  <time dateTime={event.timestamp}>
+                    {formatTimestamp(event.timestamp, locale)}
+                  </time>
                 </div>
               </div>
             </li>

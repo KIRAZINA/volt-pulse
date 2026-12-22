@@ -4,20 +4,21 @@ import { Loader2, Server, X } from 'lucide-react'
 
 import { getErrorMessage } from '../api/client'
 import type { Device, DeviceCreate } from '../api/types'
+import { type MessageKey } from '../lib/i18n'
+import { useI18n } from '../lib/i18nContext'
 
 interface AddDeviceModalProps {
   onClose: () => void
   onCreate: (payload: DeviceCreate) => Promise<Device>
 }
 
-const PROVIDERS = [
-  { value: 'mock', label: 'mock', hint: 'The built-in deterministic simulator. Provider names are case-insensitive.' },
-  {
-    value: 'smartess',
-    label: 'smartess',
-    hint: 'Polls real inverter telemetry from the SmartESS cloud. Credentials come from the backend .env (SMARTESS_USERNAME / SMARTESS_PASSWORD).',
-  },
-] as const
+const PROVIDERS: ReadonlyArray<{
+  value: 'mock' | 'smartess'
+  hintKey: MessageKey
+}> = [
+  { value: 'mock', hintKey: 'addDevice.provider.mock.hint' },
+  { value: 'smartess', hintKey: 'addDevice.provider.smartess.hint' },
+]
 
 type ProviderValue = (typeof PROVIDERS)[number]['value']
 
@@ -26,6 +27,7 @@ function parseProvider(value: string): ProviderValue {
 }
 
 export function AddDeviceModal({ onClose, onCreate }: AddDeviceModalProps) {
+  const { t } = useI18n()
   const [provider, setProvider] = useState<ProviderValue>('mock')
   const [name, setName] = useState('')
   const [externalDeviceId, setExternalDeviceId] = useState('')
@@ -52,7 +54,7 @@ export function AddDeviceModal({ onClose, onCreate }: AddDeviceModalProps) {
     const trimmedName = name.trim()
     const trimmedExternalId = externalDeviceId.trim()
     if (!trimmedName || !trimmedExternalId) {
-      setError('Device name and external device ID are required.')
+      setError(t('addDevice.error.required'))
       return
     }
     setSubmitting(true)
@@ -96,9 +98,9 @@ export function AddDeviceModal({ onClose, onCreate }: AddDeviceModalProps) {
             </span>
             <div>
               <h2 id="add-device-title" className="modal-title">
-                Add Device
+                {t('addDevice.title')}
               </h2>
-              <p className="modal-subtitle">Register an inverter with a supported provider.</p>
+              <p className="modal-subtitle">{t('addDevice.subtitle')}</p>
             </div>
           </div>
           <button
@@ -106,7 +108,7 @@ export function AddDeviceModal({ onClose, onCreate }: AddDeviceModalProps) {
             className="icon-btn"
             onClick={onClose}
             disabled={submitting}
-            aria-label="Close add device dialog"
+            aria-label={t('addDevice.close.aria')}
           >
             <X size={18} aria-hidden="true" />
           </button>
@@ -114,7 +116,7 @@ export function AddDeviceModal({ onClose, onCreate }: AddDeviceModalProps) {
 
         <form className="modal-form" onSubmit={(event) => void handleSubmit(event)}>
           <div className="form-field">
-            <label htmlFor="device-provider">Provider</label>
+            <label htmlFor="device-provider">{t('addDevice.provider')}</label>
             <span className="select-shell">
               <select
                 id="device-provider"
@@ -125,25 +127,25 @@ export function AddDeviceModal({ onClose, onCreate }: AddDeviceModalProps) {
               >
                 {PROVIDERS.map((option) => (
                   <option key={option.value} value={option.value}>
-                    {option.label}
+                    {option.value}
                   </option>
                 ))}
               </select>
             </span>
             <span className="field-hint">
-              {PROVIDERS.find((option) => option.value === provider)?.hint}
+              {t(PROVIDERS.find((option) => option.value === provider)?.hintKey ?? 'addDevice.provider.mock.hint')}
             </span>
           </div>
 
           <div className="form-field">
-            <label htmlFor="device-name">Name</label>
+            <label htmlFor="device-name">{t('addDevice.name')}</label>
             <input
               id="device-name"
               className="text-input"
               type="text"
               value={name}
               onChange={(event) => setName(event.target.value)}
-              placeholder="Garage Inverter"
+              placeholder={t('addDevice.namePlaceholder')}
               maxLength={128}
               autoFocus
               required
@@ -152,7 +154,7 @@ export function AddDeviceModal({ onClose, onCreate }: AddDeviceModalProps) {
           </div>
 
           <div className="form-field">
-            <label htmlFor="device-external-id">External device ID</label>
+            <label htmlFor="device-external-id">{t('addDevice.externalId')}</label>
             <input
               id="device-external-id"
               className="text-input mono-input"
@@ -160,9 +162,7 @@ export function AddDeviceModal({ onClose, onCreate }: AddDeviceModalProps) {
               value={externalDeviceId}
               onChange={(event) => setExternalDeviceId(event.target.value)}
               placeholder={
-                provider === 'smartess'
-                  ? 'pn=PN-001|sn=SN-001|dc=DC-001|addr=1'
-                  : 'mock-inverter-001'
+                provider === 'smartess' ? 'pn=PN-001|sn=SN-001|dc=DC-001|addr=1' : 'mock-inverter-001'
               }
               maxLength={128}
               required
@@ -170,15 +170,15 @@ export function AddDeviceModal({ onClose, onCreate }: AddDeviceModalProps) {
             />
             <span className="field-hint">
               {provider === 'smartess'
-                ? 'Composed vendor identifiers (pn, sn, dc, addr). Duplicate IDs are rejected with HTTP 409.'
-                : 'Unique per provider; duplicates are rejected by the API with HTTP 409.'}
+                ? t('addDevice.externalId.smartessHint')
+                : t('addDevice.externalId.mockHint')}
             </span>
           </div>
 
           <div className="form-grid-two">
             <div className="form-field">
               <label htmlFor="device-model">
-                Model <span className="optional-tag">optional</span>
+                {t('addDevice.model')} <span className="optional-tag">{t('common.optional')}</span>
               </label>
               <input
                 id="device-model"
@@ -186,14 +186,18 @@ export function AddDeviceModal({ onClose, onCreate }: AddDeviceModalProps) {
                 type="text"
                 value={model}
                 onChange={(event) => setModel(event.target.value)}
-                placeholder={provider === 'smartess' ? 'SmartESS Inverter' : 'VP-MOCK-48'}
+                placeholder={
+                  provider === 'smartess'
+                    ? t('addDevice.model.smartessPlaceholder')
+                    : t('addDevice.model.mockPlaceholder')
+                }
                 maxLength={128}
                 disabled={submitting}
               />
             </div>
             <div className="form-field">
               <label htmlFor="device-serial">
-                Serial number <span className="optional-tag">optional</span>
+                {t('addDevice.serial')} <span className="optional-tag">{t('common.optional')}</span>
               </label>
               <input
                 id="device-serial"
@@ -201,7 +205,11 @@ export function AddDeviceModal({ onClose, onCreate }: AddDeviceModalProps) {
                 type="text"
                 value={serialNumber}
                 onChange={(event) => setSerialNumber(event.target.value)}
-                placeholder={provider === 'smartess' ? 'SN-001' : 'MOCK-0001'}
+                placeholder={
+                  provider === 'smartess'
+                    ? t('addDevice.serial.smartessPlaceholder')
+                    : t('addDevice.serial.mockPlaceholder')
+                }
                 maxLength={128}
                 disabled={submitting}
               />
@@ -221,7 +229,7 @@ export function AddDeviceModal({ onClose, onCreate }: AddDeviceModalProps) {
               onClick={onClose}
               disabled={submitting}
             >
-              Cancel
+              {t('common.cancel')}
             </button>
             <button type="submit" className="btn btn-primary" disabled={submitting}>
               {submitting ? (
@@ -229,7 +237,7 @@ export function AddDeviceModal({ onClose, onCreate }: AddDeviceModalProps) {
               ) : (
                 <Server size={16} aria-hidden="true" />
               )}
-              {submitting ? 'Adding…' : 'Add Device'}
+              {submitting ? t('addDevice.adding') : t('addDevice.add')}
             </button>
           </footer>
         </form>

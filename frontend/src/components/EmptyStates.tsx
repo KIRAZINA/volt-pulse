@@ -1,5 +1,7 @@
 import { Activity, BatteryCharging, Loader2, Plus, Radio, Server, Zap } from 'lucide-react'
 
+import { useI18n } from '../lib/i18nContext'
+
 interface OnboardingEmptyStateProps {
   onAddMock: () => void
   adding: boolean
@@ -13,6 +15,7 @@ export function OnboardingEmptyState({
   error,
   onOpenAddDevice,
 }: OnboardingEmptyStateProps) {
+  const { t } = useI18n()
   return (
     <section className="empty-card onboarding-card" aria-labelledby="onboarding-title">
       <div className="empty-illustration" aria-hidden="true">
@@ -22,15 +25,11 @@ export function OnboardingEmptyState({
           <Zap size={30} strokeWidth={2.2} />
         </span>
       </div>
-      <p className="eyebrow">Getting started</p>
+      <p className="eyebrow">{t('empty.onboarding.eyebrow')}</p>
       <h2 id="onboarding-title" className="empty-title">
-        No inverters registered yet
+        {t('empty.onboarding.title')}
       </h2>
-      <p className="empty-copy">
-        Register a device to start collecting normalized telemetry, estimating battery state of
-        charge, and tracking grid and battery events. The built-in mock provider generates
-        deterministic readings without vendor credentials.
-      </p>
+      <p className="empty-copy">{t('empty.onboarding.copy')}</p>
 
       <div className="onboarding-steps">
         <div className="onboarding-step">
@@ -38,8 +37,8 @@ export function OnboardingEmptyState({
             <Server size={16} />
           </span>
           <div>
-            <strong>1. Register a device</strong>
-            <span>Add a mock inverter with a unique external device ID.</span>
+            <strong>{t('empty.onboarding.step1.title')}</strong>
+            <span>{t('empty.onboarding.step1.body')}</span>
           </div>
         </div>
         <div className="onboarding-step">
@@ -47,8 +46,8 @@ export function OnboardingEmptyState({
             <Radio size={16} />
           </span>
           <div>
-            <strong>2. Poll the provider</strong>
-            <span>Fetch a snapshot through the backend ingestion pipeline.</span>
+            <strong>{t('empty.onboarding.step2.title')}</strong>
+            <span>{t('empty.onboarding.step2.body')}</span>
           </div>
         </div>
         <div className="onboarding-step">
@@ -56,8 +55,8 @@ export function OnboardingEmptyState({
             <Activity size={16} />
           </span>
           <div>
-            <strong>3. Watch the telemetry</strong>
-            <span>SoC, runtime, power charts, profile defaults, and events update live.</span>
+            <strong>{t('empty.onboarding.step3.title')}</strong>
+            <span>{t('empty.onboarding.step3.body')}</span>
           </div>
         </div>
       </div>
@@ -69,17 +68,22 @@ export function OnboardingEmptyState({
       ) : null}
 
       <div className="empty-actions">
-        <button type="button" className="btn btn-primary btn-lg" onClick={onAddMock} disabled={adding}>
+        <button
+          type="button"
+          className="btn btn-primary btn-lg"
+          onClick={onAddMock}
+          disabled={adding}
+        >
           {adding ? (
             <Loader2 size={18} className="spin" aria-hidden="true" />
           ) : (
             <Plus size={18} aria-hidden="true" />
           )}
-          {adding ? 'Adding mock device…' : 'Add Mock Device'}
+          {adding ? t('empty.onboarding.addingMock') : t('empty.onboarding.addMock')}
         </button>
         <button type="button" className="btn btn-secondary btn-lg" onClick={onOpenAddDevice}>
           <Server size={18} aria-hidden="true" />
-          Customize in Add Device dialog
+          {t('empty.onboarding.customize')}
         </button>
       </div>
     </section>
@@ -99,6 +103,7 @@ export function NoTelemetryEmptyState({
   polling,
   error,
 }: NoTelemetryEmptyStateProps) {
+  const { t } = useI18n()
   return (
     <section className="empty-card no-telemetry-card" aria-labelledby="no-telemetry-title">
       <div className="empty-illustration compact" aria-hidden="true">
@@ -106,15 +111,11 @@ export function NoTelemetryEmptyState({
           <BatteryCharging size={28} strokeWidth={2.1} />
         </span>
       </div>
-      <p className="eyebrow">Waiting for data</p>
+      <p className="eyebrow">{t('empty.noTelemetry.eyebrow')}</p>
       <h2 id="no-telemetry-title" className="empty-title">
-        No telemetry for {deviceName} yet
+        {t('empty.noTelemetry.title', { device: deviceName })}
       </h2>
-      <p className="empty-copy">
-        The device is registered and its battery profile is ready, but the backend has not
-        recorded any telemetry samples. Run the first poll to fetch a snapshot, initialize the
-        calculated SoC, and populate the charts and event log.
-      </p>
+      <p className="empty-copy">{t('empty.noTelemetry.copy')}</p>
 
       {error ? (
         <div className="inline-alert inline-alert-error" role="alert">
@@ -123,18 +124,21 @@ export function NoTelemetryEmptyState({
       ) : null}
 
       <div className="empty-actions">
-        <button type="button" className="btn btn-primary btn-lg" onClick={onPoll} disabled={polling}>
+        <button
+          type="button"
+          className="btn btn-primary btn-lg"
+          onClick={onPoll}
+          disabled={polling}
+        >
           {polling ? (
             <Loader2 size={18} className="spin" aria-hidden="true" />
           ) : (
             <BatteryCharging size={18} aria-hidden="true" />
           )}
-          {polling ? 'Polling provider…' : 'Run First Poll'}
+          {polling ? t('empty.noTelemetry.polling') : t('empty.noTelemetry.poll')}
         </button>
       </div>
-      <p className="empty-footnote">
-        Calls <code>POST /api/v1/devices/&lt;id&gt;/poll</code> and stores the normalized sample.
-      </p>
+      <p className="empty-footnote">{t('empty.noTelemetry.footnote')}</p>
     </section>
   )
 }

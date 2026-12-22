@@ -3,12 +3,14 @@ import type { FormEvent } from 'react'
 import { KeyRound, Loader2 } from 'lucide-react'
 
 import { getErrorMessage, isApiError } from '../api/client'
+import { useI18n } from '../lib/i18nContext'
 
 interface ApiTokenModalProps {
   onSubmit: (token: string) => Promise<void>
 }
 
 export function ApiTokenModal({ onSubmit }: ApiTokenModalProps) {
+  const { t } = useI18n()
   const [token, setToken] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -20,7 +22,7 @@ export function ApiTokenModal({ onSubmit }: ApiTokenModalProps) {
     }
     const trimmed = token.trim()
     if (!trimmed) {
-      setError('Enter an API token to continue.')
+      setError(t('auth.error.empty'))
       return
     }
     setSubmitting(true)
@@ -31,7 +33,7 @@ export function ApiTokenModal({ onSubmit }: ApiTokenModalProps) {
     } catch (submitError) {
       setError(
         isApiError(submitError) && submitError.status === 401
-          ? 'Invalid API token. Check the token and try again.'
+          ? t('auth.error.invalid')
           : getErrorMessage(submitError),
       )
     } finally {
@@ -54,31 +56,29 @@ export function ApiTokenModal({ onSubmit }: ApiTokenModalProps) {
             </span>
             <div>
               <h2 id="api-token-title" className="modal-title">
-                Unlock Volt Pulse
+                {t('auth.title')}
               </h2>
-              <p className="modal-subtitle">Enter the API token configured for this server.</p>
+              <p className="modal-subtitle">{t('auth.subtitle')}</p>
             </div>
           </div>
         </header>
 
         <form className="modal-form" onSubmit={(event) => void handleSubmit(event)}>
           <div className="form-field">
-            <label htmlFor="api-token-input">API token</label>
+            <label htmlFor="api-token-input">{t('auth.label')}</label>
             <input
               id="api-token-input"
               className="text-input mono-input"
               type="password"
               value={token}
               onChange={(event) => setToken(event.target.value)}
-              placeholder="Paste API token"
+              placeholder={t('auth.placeholder')}
               autoComplete="current-password"
               autoFocus
               required
               disabled={submitting}
             />
-            <span className="field-hint">
-              The token is stored only in this browser and sent as a Bearer header.
-            </span>
+            <span className="field-hint">{t('auth.hint')}</span>
           </div>
 
           {error ? (
@@ -94,7 +94,7 @@ export function ApiTokenModal({ onSubmit }: ApiTokenModalProps) {
               ) : (
                 <KeyRound size={16} aria-hidden="true" />
               )}
-              {submitting ? 'Unlocking…' : 'Unlock'}
+              {submitting ? t('auth.unlocking') : t('auth.unlock')}
             </button>
           </footer>
         </form>

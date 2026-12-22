@@ -2196,6 +2196,55 @@ code {
     padding: 0 16px;
   }
 
+  .toolbar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .toolbar-group {
+    width: 100%;
+  }
+
+  .toolbar-actions {
+    justify-content: stretch;
+  }
+
+  .toolbar-actions .btn-primary {
+    flex: 1;
+  }
+
+  .menu-trigger-label {
+    display: none;
+  }
+
+  .menu-panel {
+    right: 0;
+    left: auto;
+    min-width: 220px;
+  }
+
+  .resolved-grid-collapsed {
+    display: none;
+  }
+
+  .profile-expand-toggle {
+    display: flex;
+  }
+
+  .charts-toolbar,
+  .daily-charts-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .daily-charts-controls {
+    width: 100%;
+  }
+
+  .daily-charts-controls .date-input {
+    flex: 1;
+  }
+
   .topbar {
     padding: 13px 0 9px;
   }
@@ -2265,17 +2314,36 @@ code {
 
 @media (max-width: 640px) {
   .kpi-grid {
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .kpi-hero,
   .kpi-wide {
-    grid-column: auto;
+    grid-column: 1 / -1;
   }
 
   .topbar-status {
     width: 100%;
     justify-content: space-between;
+  }
+
+  .btn,
+  .text-input,
+  .select-input {
+    min-height: 42px;
+  }
+
+  .lang-toggle {
+    display: none;
+  }
+
+  .menu-lang .lang-toggle {
+    display: inline-flex;
+  }
+
+  .daily-charts-controls .btn {
+    width: 100%;
+    justify-content: center;
   }
 }
 
@@ -2540,4 +2608,151 @@ code {
   .daily-charts-grid {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+/* ---- language toggle -------------------------------------------------- */
+.lang-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface-2);
+}
+
+.lang-btn {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 5px 9px;
+  border-radius: 6px;
+  cursor: pointer;
+  min-height: 30px;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.lang-btn:hover {
+  color: var(--text);
+}
+
+.lang-btn-active {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+.lang-toggle-sm .lang-btn {
+  min-height: 26px;
+  padding: 3px 8px;
+}
+
+/* ---- actions menu ----------------------------------------------------- */
+.menu-wrap {
+  position: relative;
+}
+
+.menu-trigger {
+  gap: 6px;
+}
+
+.menu-panel {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 40;
+  min-width: 232px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 9px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-soft);
+  font-size: 0.82rem;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  min-height: 38px;
+}
+
+.menu-item:hover:not(:disabled) {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.menu-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.menu-item-danger {
+  color: var(--red);
+}
+
+.menu-item-danger:hover:not(:disabled) {
+  background: rgba(248, 113, 113, 0.12);
+  color: var(--red);
+}
+
+.menu-divider {
+  height: 1px;
+  margin: 4px 2px;
+  background: var(--border);
+}
+
+.menu-lang {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  color: var(--text-soft);
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.menu-lang .lang-toggle {
+  margin-left: auto;
+}
+
+/* ---- collapsible profile summary ------------------------------------- */
+.profile-expand-toggle {
+  display: none;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  margin-bottom: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--text-soft);
+  font-size: 0.78rem;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  min-height: 42px;
+}
+
+.profile-expand-toggle .chevron-open {
+  transform: rotate(180deg);
+}
+
+.profile-expand-toggle svg {
+  transition: transform 0.15s ease;
+  flex: none;
 }

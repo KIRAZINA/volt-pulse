@@ -50,7 +50,7 @@ import { ProfileDrawer } from './components/ProfileDrawer'
 import { ProfileSummary } from './components/ProfileSummary'
 import { TELEMETRY_RANGES, TelemetryCharts } from './components/TelemetryCharts'
 import { DAILY_TZ, todayInTimeZone } from './lib/daily'
-import { detectAlertLocale } from './lib/locale'
+import { I18nProvider, useI18n } from './lib/i18nContext'
 
 const EVENTS_LIMIT = 50
 const DEFAULT_RANGE: TelemetryRangeKey = '24h'
@@ -99,6 +99,15 @@ interface LoadOptions {
 }
 
 export default function App() {
+  return (
+    <I18nProvider>
+      <AppInner />
+    </I18nProvider>
+  )
+}
+
+function AppInner() {
+  const { t, locale } = useI18n()
   const [health, setHealth] = useState<HealthState>('checking')
   const [hasApiToken, setHasApiToken] = useState<boolean>(() => getStoredApiToken() !== null)
   const [authRequired, setAuthRequired] = useState(false)
@@ -108,7 +117,7 @@ export default function App() {
   const [devicesLoading, setDevicesLoading] = useState(true)
   const [devicesError, setDevicesError] = useState<string | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(() => readStoredDeviceId())
-  const alertLocale = detectAlertLocale()
+  const alertLocale = locale
 
   const [latest, setLatest] = useState<LatestTelemetryResponse | null>(null)
   const [history, setHistory] = useState<TelemetrySample[]>([])
@@ -329,7 +338,7 @@ export default function App() {
     async (rawToken: string): Promise<void> => {
       const token = rawToken.trim()
       if (!token) {
-        throw new Error('Enter an API token to continue.')
+        throw new Error(t('app.error.enterToken'))
       }
       setStoredApiToken(token)
       try {
@@ -468,7 +477,7 @@ export default function App() {
     setDevices((current) => [...current, created])
     setOnboardingError(null)
     setBannerError(null)
-    pendingNoticeRef.current = `Device "${created.name}" registered. Run a poll to fetch its first telemetry sample.`
+    pendingNoticeRef.current = t('app.notice.deviceCreated', { name: created.name })
     setSelectedId(created.id)
     return created
   }, [])
@@ -483,7 +492,7 @@ export default function App() {
       await handleCreateDevice({
         provider: 'mock',
         external_device_id: makeMockExternalId(),
-        name: `Mock Inverter ${devices.length + 1}`,
+        name: t('app.device.mockName', { index: devices.length + 1 }),
       })
     } catch (error) {
       setOnboardingError(getErrorMessage(error))
@@ -514,8 +523,10 @@ export default function App() {
         const newEvents = result.events.length
         setNotice(
           newEvents > 0
-            ? `Poll complete · ${newEvents} new event${newEvents === 1 ? '' : 's'} recorded.`
-            : 'Poll complete · telemetry snapshot stored.',
+            ? t(newEvents === 1 ? 'app.notice.pollEvents' : 'app.notice.pollEventsPlural', {
+                count: newEvents,
+              })
+            : t('app.notice.pollStored'),
         )
         await loadDeviceData(deviceId, { silent: true })
       }
@@ -551,7 +562,7 @@ export default function App() {
       setDevices(remaining)
       setDeleteConfirm(false)
       setProfileOpen(false)
-      pendingNoticeRef.current = 'Device deleted along with its telemetry history and events.'
+      pendingNoticeRef.current = t('app.notice.deviceDeleted')
       setSelectedId((current) => (current === deviceId ? (remaining[0]?.id ?? null) : current))
     } catch (error) {
       setDeleteConfirm(false)
@@ -599,7 +610,7 @@ export default function App() {
         setNoTelemetry(false)
         setLatestError(null)
         setBannerError(null)
-        setNotice(`State of charge calibrated to ${socPercent.toFixed(1)}%.`)
+        setNotice(t('app.notice.calibrated', { soc: socPercent.toFixed(1) }))
         await loadDeviceData(deviceId, { silent: true })
       }
     },
@@ -615,11 +626,10 @@ export default function App() {
     if (selectedIdRef.current === deviceId) {
       await loadDeviceData(deviceId, { silent: true })
       if (result.updated_count > 0) {
-        const noun = result.updated_count === 1 ? 'sample' : 'samples'
+        const noun =
+          result.updated_count === 1 ? t('profile.recalc.sample') : t('profile.recalc.samples')
         setBannerError(null)
-        setNotice(
-          `Recalculated ${result.updated_count} telemetry ${noun} using the current battery profile.`,
-        )
+        setNotice(t('app.notice.recalculated', { count: result.updated_count, noun }))
       }
     }
     return result
@@ -729,11 +739,9 @@ export default function App() {
       })
       if (isCurrent()) {
         if (result.mode === 'photo') {
-          setDailySendMessage(`Daily chart sent to Telegram (${result.day}).`)
+          setDailySendMessage(t('app.notice.dailySent', { day: result.day }))
         } else {
-          setDailySendMessage(
-            `Chart image unavailable; sent a text summary instead (${result.day}).`,
-          )
+          setDailySendMessage(t('app.notice.dailyFallback', { day: result.day }))
         }
       }
     } catch (error) {
@@ -772,8 +780,8 @@ export default function App() {
         <section className="loading-card" role="status" aria-live="polite">
           <Loader2 size={22} className="spin" aria-hidden="true" />
           <div>
-            <strong>Connecting to Volt Pulse…</strong>
-            <p>Checking backend health and loading registered devices.</p>
+            <strong>{t('empty.loading.connecting')}</strong>
+            <p>{t('empty.loading.connectingBody')}</p>
           </div>
         </section>
       )
@@ -785,8 +793,8 @@ export default function App() {
           <span className="error-card-icon" aria-hidden="true">
             <AlertTriangle size={26} />
           </span>
-          <p className="eyebrow">Connection problem</p>
-          <h2 className="empty-title">Unable to load devices</h2>
+          <p className="eyebrow">{t('empty.connection.eyebrow')}</p>
+          <h2 className="empty-title">{t('empty.connection.title')}</h2>
           <p className="empty-copy">{devicesError}</p>
           <div className="empty-actions">
             <button
@@ -798,7 +806,7 @@ export default function App() {
               }}
             >
               <RefreshCw size={17} aria-hidden="true" />
-              Retry connection
+              {t('empty.connection.retry')}
             </button>
           </div>
         </section>
@@ -819,9 +827,9 @@ export default function App() {
     if (!selectedDevice) {
       return (
         <section className="empty-card">
-          <p className="eyebrow">No selection</p>
-          <h2 className="empty-title">Select a device to view telemetry</h2>
-          <p className="empty-copy">Choose a registered inverter from the device switcher above.</p>
+          <p className="eyebrow">{t('empty.noSelection.eyebrow')}</p>
+          <h2 className="empty-title">{t('empty.noSelection.title')}</h2>
+          <p className="empty-copy">{t('empty.noSelection.copy')}</p>
         </section>
       )
     }
@@ -831,8 +839,8 @@ export default function App() {
         <section className="loading-card" role="status" aria-live="polite">
           <Loader2 size={22} className="spin" aria-hidden="true" />
           <div>
-            <strong>Loading telemetry for {selectedDevice.name}…</strong>
-            <p>Fetching latest sample, history, events, and battery profile.</p>
+            <strong>{t('empty.loading.telemetry', { device: selectedDevice.name })}</strong>
+            <p>{t('empty.loading.telemetryBody')}</p>
           </div>
         </section>
       )
@@ -855,9 +863,11 @@ export default function App() {
           <span className="error-card-icon" aria-hidden="true">
             <AlertTriangle size={26} />
           </span>
-          <p className="eyebrow">Telemetry unavailable</p>
-          <h2 className="empty-title">Could not load telemetry for {selectedDevice.name}</h2>
-          <p className="empty-copy">{latestError ?? 'An unexpected error occurred.'}</p>
+          <p className="eyebrow">{t('empty.telemetry.eyebrow')}</p>
+          <h2 className="empty-title">
+            {t('empty.telemetry.title', { device: selectedDevice.name })}
+          </h2>
+          <p className="empty-copy">{latestError ?? t('empty.telemetry.unexpected')}</p>
           <div className="empty-actions">
             <button
               type="button"
@@ -865,7 +875,7 @@ export default function App() {
               onClick={handleRetryDeviceData}
             >
               <RefreshCw size={17} aria-hidden="true" />
-              Retry
+              {t('common.retry')}
             </button>
           </div>
         </section>
@@ -877,9 +887,9 @@ export default function App() {
         {latestError ? (
           <div className="banner banner-error banner-inline" role="alert">
             <AlertTriangle size={16} aria-hidden="true" />
-            <span>Could not refresh telemetry: {latestError}</span>
+            <span>{t('app.error.refreshFailed', { error: latestError })}</span>
             <button type="button" className="banner-action" onClick={handleRetryDeviceData}>
-              Retry
+              {t('common.retry')}
             </button>
           </div>
         ) : null}
@@ -887,12 +897,12 @@ export default function App() {
         {pollError ? (
           <div className="banner banner-error banner-inline" role="alert">
             <AlertTriangle size={16} aria-hidden="true" />
-            <span>Poll failed: {pollError}</span>
+            <span>{t('app.error.pollFailed', { error: pollError })}</span>
             <button
               type="button"
               className="icon-btn icon-btn-sm"
               onClick={() => setPollError(null)}
-              aria-label="Dismiss poll error"
+              aria-label={t('common.dismiss')}
             >
               <X size={14} aria-hidden="true" />
             </button>
@@ -914,7 +924,7 @@ export default function App() {
           exportError={exportError}
         />
 
-        <section className="lower-grid" aria-label="Battery profile and events">
+        <section className="lower-grid" aria-label={t('profile.title')}>
           <ProfileSummary
             profile={profile}
             loading={profileLoading}
@@ -980,7 +990,7 @@ export default function App() {
               type="button"
               className="icon-btn icon-btn-sm"
               onClick={() => setNotice(null)}
-              aria-label="Dismiss notification"
+              aria-label={t('common.dismiss')}
             >
               <X size={14} aria-hidden="true" />
             </button>
@@ -995,7 +1005,7 @@ export default function App() {
               type="button"
               className="icon-btn icon-btn-sm"
               onClick={() => setBannerError(null)}
-              aria-label="Dismiss error"
+              aria-label={t('common.dismiss')}
             >
               <X size={14} aria-hidden="true" />
             </button>
@@ -1006,9 +1016,9 @@ export default function App() {
       </main>
 
       <footer className="page-footer">
-        <span>Volt Pulse · universal inverter monitoring</span>
+        <span>{t('app.footer.tagline')}</span>
         <span>
-          Data from <code>/api/v1</code>
+          {t('app.footer.source')} <code>/api/v1</code>
         </span>
       </footer>
 
