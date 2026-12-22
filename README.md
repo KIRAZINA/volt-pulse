@@ -263,6 +263,30 @@ The project has no ESLint script or config; type safety is enforced by `tsc -b` 
 
 > The built-in mock provider creates a fresh provider instance per poll, so every manual poll returns the same deterministic charge phase unless you change providers. The charts, events log, and battery profile still update from whatever the backend stores.
 
+## Free PaaS deployment (Render + Vercel + Neon/Supabase)
+
+The local Docker Compose stack stays the default for development. To deploy for free, use a managed PostgreSQL database (Neon or Supabase), the Docker backend on Render, and the static frontend on Vercel.
+
+### Backend on Render
+
+The repository root contains `render.yaml`, which defines a free Docker web service with `rootDir: backend`, `healthCheckPath: /api/v1/health`, polling enabled, Telegram daily alerts enabled, and the Telegram bot commands enabled (`TELEGRAM_ALERT_LOCALE=uk` by default). Secrets are marked `sync: false` and must be entered in the Render dashboard:
+
+- `DATABASE_URL`: the Neon/Supabase connection string. `postgres://` and `postgresql://` are normalized to `postgresql+asyncpg://`. For hosted URLs, `sslmode` is translated to an asyncpg `ssl` connection argument and `channel_binding` is stripped safely; local Compose URLs on `postgres:5432` remain unchanged.
+- `PROVIDER_SECRET_KEY` (must not be the placeholder in production), `CORS_ORIGINS`, and the SmartESS credentials/identifiers (`SMARTESS_USERNAME`, `SMARTESS_PASSWORD`, `SMARTESS_COMPANY_KEY`, `SMARTESS_BASE_URL`, `SMARTESS_AUTH_URL`, `SMARTESS_PN`, `SMARTESS_SN`).
+- `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`.
+
+Set `CORS_ORIGINS` to the deployed frontend origin plus local development, for example `https://your-app.vercel.app,http://localhost:5173` (a JSON array is also accepted). The backend Docker entrypoint listens on Render's injected `$PORT` and defaults to `8000` locally, so Compose healthchecks and local ports are unchanged. `DATABASE_URL` migrations run automatically on container start.
+
+### Frontend on Vercel
+
+Import the repository into Vercel with the project root set to `frontend`. `frontend/vercel.json` rewrites SPA routes to `/index.html`, and Vercel auto-detects the Vite build (`npm run build`, output `dist`). Set the project environment variable:
+
+```text
+VITE_API_BASE_URL=https://your-render-service.onrender.com
+```
+
+The frontend appends `/api/v1` when it is omitted (a value already ending in `/api/v1` also works). When `VITE_API_BASE_URL` is unset, the client and chart image URLs fall back to the relative `/api/v1` path used by local Vite and Nginx proxies. Keep local secrets in `.env` only; never commit them.
+
 ## Health endpoints
 
 | Endpoint | Purpose | Database access | Success response |

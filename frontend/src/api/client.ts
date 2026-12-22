@@ -17,7 +17,25 @@ import type {
   TestNotificationResponse,
 } from './types'
 
-const API_BASE = '/api/v1'
+function resolveApiBase(raw: string | undefined): string {
+  const trimmed = raw?.trim()
+  if (!trimmed) {
+    return '/api/v1'
+  }
+  const withoutTrailingSlash = trimmed.replace(/\/+$/, '')
+  return withoutTrailingSlash.endsWith('/api/v1')
+    ? withoutTrailingSlash
+    : `${withoutTrailingSlash}/api/v1`
+}
+
+// Deployed frontends point at the Render API via VITE_API_BASE_URL; local
+// Docker/Nginx and Vite dev keep using the same-origin `/api/v1` proxy.
+export const API_BASE = resolveApiBase(import.meta.env.VITE_API_BASE_URL)
+
+function apiUrl(path: string): string {
+  return `${API_BASE}${path.startsWith('/') ? path : `/${path}`}`
+}
+
 const DEFAULT_LATEST_EMPTY = 'No telemetry samples found for this device yet.'
 
 export class ApiError extends Error {
@@ -128,7 +146,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
 
   let response: Response
   try {
-    response = await fetch(`${API_BASE}${path}`, init)
+    response = await fetch(apiUrl(path), init)
   } catch (error) {
     const reason = error instanceof Error ? error.message : 'network error'
     throw new ApiError(
@@ -270,9 +288,9 @@ export async function downloadTelemetryCsv(
 ): Promise<string> {
   const query = telemetryQuery(options)
   const suffix = query.toString()
-  const url = `${API_BASE}/devices/${encodeURIComponent(deviceId)}/telemetry/export${
-    suffix ? `?${suffix}` : ''
-  }`
+  const url = apiUrl(
+    `/devices/${encodeURIComponent(deviceId)}/telemetry/export${suffix ? `?${suffix}` : ''}`,
+  )
 
   let response: Response
   try {
@@ -369,6 +387,26 @@ export function getDailyTelemetry(
   const suffix = query.toString()
   return request<DailyReport>(
     `/devices/${encodeURIComponent(deviceId)}/telemetry/daily${suffix ? `?${suffix}` : ''}`,
+  )
+}
+
+export function getDailyChartPngUrl(
+  deviceId: string,
+  options: { date?: string; tz?: string; locale?: string } = {},
+): string {
+  const query = new URLSearchParams()
+  if (options.date) {
+    query.set('date', options.date)
+  }
+  if (options.tz) {
+    query.set('tz', options.tz)
+  }
+  if (options.locale) {
+    query.set('locale', options.locale)
+  }
+  const suffix = query.toString()
+  return apiUrl(
+    `/devices/${encodeURIComponent(deviceId)}/charts/daily.png${suffix ? `?${suffix}` : ''}`,
   )
 }
 

@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from typing import Literal
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
 
@@ -146,6 +147,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.state.poller = None
     application.state.bot_poller = None
     application.state.send_daily_chart = _make_daily_chart_sender(application)
+
+    if resolved_settings.cors_origins:
+        application.add_middleware(
+            CORSMiddleware,
+            allow_origins=resolved_settings.cors_origins,
+            allow_credentials=False,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
 
     @application.get(
         "/health",

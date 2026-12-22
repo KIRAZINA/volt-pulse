@@ -24,6 +24,7 @@ engine: AsyncEngine = create_async_engine(
     echo=settings.db_echo,
     pool_pre_ping=True,
     pool_recycle=1800,
+    connect_args=settings.database_connect_args(),
 )
 
 async_session_factory: async_sessionmaker[AsyncSession] = async_sessionmaker(

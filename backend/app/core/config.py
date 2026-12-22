@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 
 from pydantic import AliasChoices, Field, PostgresDsn, SecretStr, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+from sqlalchemy.engine import make_url
 
 from app.core.locale import normalize_locale
 
@@ -18,6 +20,81 @@ _DEFAULT_DATABASE_URL = (
     "postgresql+asyncpg://volt_pulse:volt_pulse_dev_password@localhost:5432/volt_pulse"
 )
 _DEFAULT_PROVIDER_SECRET_KEY = "replace-with-a-long-random-secret"
+_DEFAULT_CORS_ORIGINS = ("http://localhost:5173",)
+_ASYNC_PG_SCHEME = "postgresql+asyncpg://"
+_VALID_SSL_MODES = frozenset({"disable", "allow", "prefer", "require", "verify-ca", "verify-full"})
+
+
+def normalize_database_url(raw: str) -> tuple[str, str | None]:
+    """Normalize a PostgreSQL URL for SQLAlchemy + asyncpg.
+
+    Hosted providers commonly hand out ``postgres://`` or ``postgresql://``
+    URLs, sometimes with libpq-only query parameters such as ``sslmode`` and
+    ``channel_binding``. asyncpg does not accept those parameters as keyword
+    arguments, so they are removed from the URL and the SSL mode is returned
+    separately for ``connect_args``. Local URLs without those parameters are
+    left unchanged apart from ensuring the asyncpg driver scheme.
+    """
+    cleaned = raw.strip()
+    lowered = cleaned.lower()
+    if lowered.startswith("postgres://"):
+        cleaned = f"{_ASYNC_PG_SCHEME}{cleaned[len('postgres://') :]}"
+    elif lowered.startswith("postgresql://"):
+        cleaned = f"{_ASYNC_PG_SCHEME}{cleaned[len('postgresql://') :]}"
+
+    url = make_url(cleaned)
+    query = dict(url.query)
+    ssl_mode: str | None = None
+    changed = False
+    for key in list(query):
+        lowered_key = key.lower()
+        if lowered_key == "sslmode":
+            value = query.pop(key)
+            changed = True
+            if isinstance(value, str) and value.strip():
+                ssl_mode = value.strip().lower()
+        elif lowered_key == "channel_binding":
+            query.pop(key)
+            changed = True
+
+    if ssl_mode is not None and ssl_mode not in _VALID_SSL_MODES:
+        modes = ", ".join(sorted(_VALID_SSL_MODES))
+        raise ValueError(f"Unsupported sslmode {ssl_mode!r}; expected one of: {modes}.")
+
+    if changed:
+        url = url.set(query=query)
+    return url.render_as_string(hide_password=False), ssl_mode
+
+
+def _parse_cors_origins(value: object) -> list[str]:
+    """Accept a JSON array, a comma-separated string, or a Python sequence."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            return []
+        if stripped.startswith("["):
+            parsed = json.loads(stripped)
+            if not isinstance(parsed, list):
+                raise ValueError("CORS_ORIGINS JSON value must be an array of origins.")
+            items: list[object] = parsed
+        else:
+            items = list(stripped.split(","))
+    elif isinstance(value, list | tuple | set | frozenset):
+        items = list(value)
+    else:
+        raise ValueError("CORS_ORIGINS must be a comma-separated string or a JSON array.")
+
+    origins: list[str] = []
+    for item in items:
+        if not isinstance(item, str):
+            raise ValueError("CORS_ORIGINS entries must be strings.")
+        origin = item.strip().rstrip("/")
+        if origin and origin not in origins:
+            origins.append(origin)
+    return origins
+
 
 AppEnvironment = Literal["development", "test", "staging", "production"]
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
@@ -43,6 +120,12 @@ class Settings(BaseSettings):
     app_env: AppEnvironment = "development"
     log_level: LogLevel = "INFO"
     database_url: PostgresDsn = Field(default=_DEFAULT_DATABASE_URL)
+    # Populated from the original URL's ``sslmode`` query parameter and passed
+    # to asyncpg via ``connect_args``. Hidden from serialization/logs.
+    database_ssl_mode: str | None = Field(default=None, exclude=True)
+    cors_origins: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: list(_DEFAULT_CORS_ORIGINS)
+    )
     provider_secret_key: SecretStr = Field(default=_DEFAULT_PROVIDER_SECRET_KEY)
     db_echo: bool = False
     polling_enabled: bool = False
@@ -110,6 +193,31 @@ class Settings(BaseSettings):
         if isinstance(value, str):
             return normalize_locale(value)
         return value
+
+    @field_validator("cors_origins", mode="before")
+    @classmethod
+    def _normalize_cors_origins(cls, value: object) -> object:
+        return _parse_cors_origins(value)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _prepare_database_url(cls, data: object) -> object:
+        if not isinstance(data, dict):
+            return data
+        values = dict(data)
+        raw_url = values.get("database_url")
+        if isinstance(raw_url, str):
+            normalized, ssl_mode = normalize_database_url(raw_url)
+            values["database_url"] = normalized
+            if ssl_mode is not None:
+                values["database_ssl_mode"] = ssl_mode
+        return values
+
+    def database_connect_args(self) -> dict[str, object]:
+        """Return asyncpg connection arguments derived from the database URL."""
+        if self.database_ssl_mode is None:
+            return {}
+        return {"ssl": self.database_ssl_mode}
 
     def smartess_credentials(self) -> dict[str, object]:
         """Build provider credentials for SmartESS without exposing them in logs."""

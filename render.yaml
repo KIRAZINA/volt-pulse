@@ -1,0 +1,44 @@
+services:
+  - type: web
+    name: volt-pulse-api
+    runtime: docker
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /api/v1/health
+    autoDeploy: true
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: PROVIDER_SECRET_KEY
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      - key: SMARTESS_USERNAME
+        sync: false
+      - key: SMARTESS_PASSWORD
+        sync: false
+      - key: SMARTESS_COMPANY_KEY
+        sync: false
+      - key: SMARTESS_BASE_URL
+        sync: false
+      - key: SMARTESS_AUTH_URL
+        sync: false
+      - key: SMARTESS_PN
+        sync: false
+      - key: SMARTESS_SN
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_CHAT_ID
+        sync: false
+      - key: TELEGRAM_ALERTS_ENABLED
+        value: "true"
+      - key: TELEGRAM_BOT_COMMANDS_ENABLED
+        value: "true"
+      - key: TELEGRAM_ALERT_LOCALE
+        value: uk
+      - key: POLLING_ENABLED
+        value: "true"
