@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.engine import make_url
@@ -9,6 +12,38 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.config import Settings, normalize_database_url
 from app.main import create_app
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _render_env_entries() -> dict[str, dict[str, str]]:
+    """Parse ``render.yaml`` envVars into ``{key: {value/sync: ...}}``."""
+    entries: dict[str, dict[str, str]] = {}
+    current_key: str | None = None
+    for line in (REPO_ROOT / "render.yaml").read_text(encoding="utf-8").splitlines():
+        key_match = re.match(r"^\s*-\s*key:\s*(\S+)\s*$", line)
+        if key_match:
+            current_key = key_match.group(1)
+            entries[current_key] = {}
+            continue
+        if current_key is None:
+            continue
+        attribute_match = re.match(r"^\s+(value|sync):\s*(.+?)\s*$", line)
+        if attribute_match:
+            entries[current_key][attribute_match.group(1)] = attribute_match.group(2).strip('"')
+    return entries
+
+
+def _env_example_values() -> dict[str, str]:
+    """Parse uncommented ``KEY=value`` pairs from ``.env.example``."""
+    values: dict[str, str] = {}
+    for line in (REPO_ROOT / ".env.example").read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            continue
+        key, value = stripped.split("=", 1)
+        values[key.strip()] = value.strip()
+    return values
 
 
 @pytest.mark.parametrize(
@@ -158,3 +193,85 @@ async def test_cors_middleware_allows_configured_vercel_origin() -> None:
 
     assert preflight.headers.get("access-control-allow-origin") == origin
     assert response.headers.get("access-control-allow-origin") == origin
+
+
+def test_render_blueprint_declares_required_env_vars_and_probe() -> None:
+    render_text = (REPO_ROOT / "render.yaml").read_text(encoding="utf-8")
+    entries = _render_env_entries()
+    required_keys = {
+        "APP_ENV",
+        "DATABASE_URL",
+        "PROVIDER_SECRET_KEY",
+        "CORS_ORIGINS",
+        "SMARTESS_USERNAME",
+        "SMARTESS_PASSWORD",
+        "SMARTESS_COMPANY_KEY",
+        "SMARTESS_BASE_URL",
+        "SMARTESS_AUTH_URL",
+        "SMARTESS_DEVCODE",
+        "SMARTESS_DEVADDR",
+        "SMARTESS_PN",
+        "SMARTESS_SN",
+        "TELEGRAM_BOT_TOKEN",
+        "TELEGRAM_CHAT_ID",
+        "TELEGRAM_ALERTS_ENABLED",
+        "TELEGRAM_BOT_COMMANDS_ENABLED",
+        "TELEGRAM_ALERT_LOCALE",
+        "POLLING_ENABLED",
+    }
+
+    assert required_keys <= entries.keys()
+    assert "healthCheckPath: /api/v1/health" in render_text
+    assert "rootDir: backend" in render_text
+    assert "dockerfilePath: ./Dockerfile" in render_text
+    assert entries["APP_ENV"].get("value") == "production"
+    assert entries["TELEGRAM_ALERTS_ENABLED"].get("value") == "true"
+    assert entries["TELEGRAM_BOT_COMMANDS_ENABLED"].get("value") == "true"
+    assert entries["TELEGRAM_ALERT_LOCALE"].get("value") == "uk"
+    assert entries["POLLING_ENABLED"].get("value") == "true"
+    for key in (
+        "DATABASE_URL",
+        "PROVIDER_SECRET_KEY",
+        "CORS_ORIGINS",
+        "SMARTESS_USERNAME",
+        "SMARTESS_PASSWORD",
+        "SMARTESS_COMPANY_KEY",
+        "SMARTESS_BASE_URL",
+        "SMARTESS_AUTH_URL",
+        "SMARTESS_DEVCODE",
+        "SMARTESS_DEVADDR",
+        "TELEGRAM_BOT_TOKEN",
+        "TELEGRAM_CHAT_ID",
+    ):
+        assert entries[key].get("sync") == "false", f"{key} must be set in the Render dashboard"
+
+
+def test_smartess_config_defaults_and_env_example_do_not_drift() -> None:
+    fields = Settings.model_fields
+    env_example = _env_example_values()
+
+    assert fields["smartess_base_url"].default == env_example["SMARTESS_BASE_URL"]
+    assert fields["smartess_base_url"].default == "https://web.dessmonitor.com/public/"
+    assert fields["smartess_auth_url"].default == env_example["SMARTESS_AUTH_URL"]
+    assert (
+        fields["smartess_auth_url"].default
+        == "https://api.valueclouds.com/ppr/web/dis/account/pub/authSource"
+    )
+    assert fields["smartess_company_key"].default == env_example["SMARTESS_COMPANY_KEY"]
+    assert fields["smartess_company_key"].default == "bnrl_frRFjEz8Mkn"
+    assert set(_render_env_entries()) <= set(env_example)
+
+
+def test_telegram_bot_commands_are_off_by_default_and_can_be_enabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fields = Settings.model_fields
+    assert fields["telegram_bot_commands_enabled"].default is False
+    assert fields["telegram_bot_poll_interval_seconds"].default == 5.0
+
+    monkeypatch.setenv("TELEGRAM_BOT_COMMANDS_ENABLED", "true")
+    monkeypatch.setenv("TELEGRAM_BOT_POLL_INTERVAL_SECONDS", "2.5")
+    settings = Settings(_env_file=None)
+
+    assert settings.telegram_bot_commands_enabled is True
+    assert settings.telegram_bot_poll_interval_seconds == 2.5

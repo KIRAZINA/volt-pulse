@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Literal
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
@@ -169,6 +169,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             service=resolved_settings.app_name,
             version=resolved_settings.app_version,
         )
+
+    @application.head("/health", include_in_schema=False)
+    async def liveness_head() -> Response:
+        """HEAD variant of the liveness probe with an empty body."""
+        return Response(status_code=200)
 
     application.include_router(api_v1_router, prefix="/api/v1")
     return application

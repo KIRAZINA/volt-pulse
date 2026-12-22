@@ -18,10 +18,13 @@ from app.core.db import get_db
 from app.core.locale import locale_from_accept_language, normalize_locale
 from app.db.models import Device, DeviceEvent, TelemetrySample
 from app.services.notifications import (
+    TELEGRAM_MESSAGE_MAX,
+    TELEGRAM_PHOTO_CAPTION_MAX,
     TelegramNotifier,
     build_telegram_notifier,
     format_event_message,
     format_test_message,
+    truncate_telegram_text,
 )
 from tests.fakes import FakeAsyncSession, FakeDatabase
 
@@ -589,6 +592,66 @@ async def test_telegram_notifier_send_photo_handles_http_error(
 
     assert sent is False
     assert TOKEN not in caplog.text
+
+
+def test_truncate_telegram_text_enforces_limit_with_ellipsis() -> None:
+    assert truncate_telegram_text("short", 10) == "short"
+    assert truncate_telegram_text("anything", 0) == ""
+    truncated = truncate_telegram_text("a" * 2000, 1024)
+    assert len(truncated) == 1024
+    assert truncated.endswith("…")
+
+
+def _multipart_field(request: httpx.Request, name: str) -> str:
+    content = request.content
+    marker = f'name="{name}"'.encode()
+    marker_index = content.index(marker)
+    value_start = content.index(b"\r\n\r\n", marker_index) + 4
+    value_end = content.index(b"\r\n--", value_start)
+    return content[value_start:value_end].decode("utf-8")
+
+
+async def test_telegram_notifier_truncates_photo_caption_and_message_text() -> None:
+    photo_requests: list[httpx.Request] = []
+    photo_notifier = _notifier(_transport(captured=photo_requests))
+    long_caption = "caption-" + "x" * 3000
+
+    photo_sent = await photo_notifier.send_photo(b"\x89PNG\r\n\x1a\nfake", long_caption)
+
+    assert photo_sent is True
+    caption = _multipart_field(photo_requests[0], "caption")
+    assert len(caption) == TELEGRAM_PHOTO_CAPTION_MAX
+    assert caption.endswith("…")
+
+    text_requests: list[httpx.Request] = []
+    text_notifier = _notifier(_transport(captured=text_requests))
+    text_sent = await text_notifier.send_text("y" * (TELEGRAM_MESSAGE_MAX + 100))
+
+    assert text_sent is True
+    sent_text = json_body(text_requests[0])["text"]
+    assert isinstance(sent_text, str)
+    assert len(sent_text) == TELEGRAM_MESSAGE_MAX
+    assert sent_text.endswith("…")
+
+
+@pytest.mark.parametrize("tz", ["", "Mars/Phobos"])
+async def test_daily_charts_endpoint_rejects_invalid_timezone(
+    app: FastAPI,
+    client: AsyncClient,
+    fake_db: FakeDatabase,
+    tz: str,
+) -> None:
+    captured: list[httpx.Request] = []
+    app.state.notifier = _notifier(_transport(captured=captured))
+    device = await _create_device(client, external_device_id="daily-bad-tz")
+
+    response = await client.post(
+        f"/api/v1/devices/{device['id']}/notifications/daily-charts",
+        params={"date": "2026-12-20", "tz": tz},
+    )
+
+    assert response.status_code == 422
+    assert captured == []
 
 
 async def test_daily_charts_endpoint_sends_photo(

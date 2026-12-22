@@ -22,7 +22,7 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel, ConfigDict
 
 ConsumptionSource = Literal["measured", "estimated_battery_power", "load_percent", "none"]
-GridState = Literal["on", "off"]
+GridState = Literal["on", "off", "unknown"]
 
 # A central grid connection reads well above this; below it the grid is absent.
 GRID_VOLTAGE_PRESENT_THRESHOLD = 50.0
@@ -59,7 +59,7 @@ class DailyPoint(BaseModel):
 
     timestamp: datetime
     grid_voltage: float | None
-    grid_present: bool
+    grid_present: bool | None
     grid_state: GridState
     consumption_watts: float | None
     consumption_source: ConsumptionSource
@@ -102,13 +102,22 @@ class DailyReport(BaseModel):
     summary: DailySummary
 
 
-def resolve_timezone(tz_name: str | None) -> ZoneInfo:
-    """Resolve a timezone name, falling back to UTC when unknown or blank."""
+def parse_timezone(tz_name: str | None) -> ZoneInfo:
+    """Resolve an IANA timezone name, rejecting blank or unknown values."""
     if not tz_name or not tz_name.strip():
-        return ZoneInfo("UTC")
+        raise ValueError("Timezone must be a non-empty IANA name.")
+    cleaned = tz_name.strip()
     try:
-        return ZoneInfo(tz_name.strip())
-    except Exception:
+        return ZoneInfo(cleaned)
+    except Exception as exc:
+        raise ValueError(f"Unknown timezone: {cleaned!r}.") from exc
+
+
+def resolve_timezone(tz_name: str | None) -> ZoneInfo:
+    """Resolve a timezone name, falling back to UTC for internal callers."""
+    try:
+        return parse_timezone(tz_name)
+    except ValueError:
         return ZoneInfo("UTC")
 
 
@@ -124,10 +133,22 @@ def today_in(tz: ZoneInfo) -> date:
     return datetime.now(UTC).astimezone(tz).date()
 
 
-def _grid_present(sample: DailySample) -> bool:
-    if sample.grid_voltage is not None and sample.grid_voltage > GRID_VOLTAGE_PRESENT_THRESHOLD:
-        return True
-    return sample.mode.strip().lower() == "grid"
+def _grid_state(sample: DailySample) -> GridState:
+    """Resolve grid presence without turning missing telemetry into an outage.
+
+    Measured voltage wins when present (``0 V`` therefore means OFF even if the
+    inverter mode field lags). Mode is only a fallback for samples with no
+    voltage reading, and anything other than explicit grid/battery modes is
+    reported as unknown so it is excluded from outage and voltage statistics.
+    """
+    if sample.grid_voltage is not None:
+        return "on" if sample.grid_voltage > GRID_VOLTAGE_PRESENT_THRESHOLD else "off"
+    mode = sample.mode.strip().lower()
+    if mode == "grid":
+        return "on"
+    if mode == "battery":
+        return "off"
+    return "unknown"
 
 
 def _consumption(sample: DailySample) -> tuple[float | None, ConsumptionSource]:
@@ -159,13 +180,13 @@ class DailyAggregator:
         points: list[DailyPoint] = []
         for sample in ordered:
             consumption, source = _consumption(sample)
-            present = _grid_present(sample)
+            grid_state = _grid_state(sample)
             points.append(
                 DailyPoint(
                     timestamp=sample.timestamp,
                     grid_voltage=sample.grid_voltage,
-                    grid_present=present,
-                    grid_state="on" if present else "off",
+                    grid_present=None if grid_state == "unknown" else grid_state == "on",
+                    grid_state=grid_state,
                     consumption_watts=consumption,
                     consumption_source=source,
                     load_percent=sample.load_percent,
@@ -194,38 +215,41 @@ class DailyAggregator:
         outage_seconds = 0.0
         outage_count = 0
         in_outage = False
-        previous_present: bool | None = None
+        previous_timestamp: datetime | None = None
+        previous_state: GridState | None = None
 
-        for index, sample in enumerate(samples):
-            present = points[index].grid_present
-            if previous_present is not None and present != previous_present and not present:
-                outage_count += 1
-            if not present and previous_present is not False:
-                in_outage = True
-            if present:
+        for sample, point in zip(samples, points, strict=True):
+            state = point.grid_state
+            if previous_timestamp is not None:
+                elapsed = (sample.timestamp - previous_timestamp).total_seconds()
+                if 0.0 < elapsed <= MAX_SEGMENT_GAP_SECONDS:
+                    # Only attribute an interval when both ends have a known
+                    # grid state; an UNKNOWN sample cannot prove an outage.
+                    if previous_state in ("on", "off"):
+                        if state == "on":
+                            uptime_seconds += elapsed
+                        elif state == "off":
+                            outage_seconds += elapsed
+                elif elapsed > MAX_SEGMENT_GAP_SECONDS:
+                    # Telemetry was missing for too long to infer continuity;
+                    # an OFF observation after the gap starts a fresh segment.
+                    in_outage = False
+
+            if state == "on":
                 in_outage = False
-            previous_present = present
-
-            if index == 0:
-                continue
-            elapsed = (sample.timestamp - samples[index - 1].timestamp).total_seconds()
-            if elapsed <= 0.0 or elapsed > MAX_SEGMENT_GAP_SECONDS:
-                continue
-            if present:
-                uptime_seconds += elapsed
-            else:
-                outage_seconds += elapsed
-
-        if in_outage:
-            # The day ended while the grid was still out.
-            outage_count += 1
+            elif state == "off" and not in_outage:
+                outage_count += 1
+                in_outage = True
+            # Unknown grid state neither starts nor ends an outage.
+            previous_timestamp = sample.timestamp
+            previous_state = state
 
         # Only count voltage while the grid is actually present: inverters
         # report 0 V during an outage, which would otherwise skew min/avg.
         grid_voltages = [
             point.grid_voltage
             for point in points
-            if point.grid_present and point.grid_voltage is not None
+            if point.grid_state == "on" and point.grid_voltage is not None
         ]
         measured = [
             point.consumption_watts

@@ -272,10 +272,12 @@ The local Docker Compose stack stays the default for development. To deploy for 
 The repository root contains `render.yaml`, which defines a free Docker web service with `rootDir: backend`, `healthCheckPath: /api/v1/health`, polling enabled, Telegram daily alerts enabled, and the Telegram bot commands enabled (`TELEGRAM_ALERT_LOCALE=uk` by default). Secrets are marked `sync: false` and must be entered in the Render dashboard:
 
 - `DATABASE_URL`: the Neon/Supabase connection string. `postgres://` and `postgresql://` are normalized to `postgresql+asyncpg://`. For hosted URLs, `sslmode` is translated to an asyncpg `ssl` connection argument and `channel_binding` is stripped safely; local Compose URLs on `postgres:5432` remain unchanged.
-- `PROVIDER_SECRET_KEY` (must not be the placeholder in production), `CORS_ORIGINS`, and the SmartESS credentials/identifiers (`SMARTESS_USERNAME`, `SMARTESS_PASSWORD`, `SMARTESS_COMPANY_KEY`, `SMARTESS_BASE_URL`, `SMARTESS_AUTH_URL`, `SMARTESS_PN`, `SMARTESS_SN`).
+- `PROVIDER_SECRET_KEY` (must not be the placeholder in production), `CORS_ORIGINS`, and the SmartESS credentials/identifiers (`SMARTESS_USERNAME`, `SMARTESS_PASSWORD`, `SMARTESS_COMPANY_KEY`, `SMARTESS_BASE_URL`, `SMARTESS_AUTH_URL`, `SMARTESS_DEVCODE`, `SMARTESS_DEVADDR`, `SMARTESS_PN`, `SMARTESS_SN`).
 - `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`.
 
 Set `CORS_ORIGINS` to the deployed frontend origin plus local development, for example `https://your-app.vercel.app,http://localhost:5173` (a JSON array is also accepted). The backend Docker entrypoint listens on Render's injected `$PORT` and defaults to `8000` locally, so Compose healthchecks and local ports are unchanged. `DATABASE_URL` migrations run automatically on container start.
+
+> **Render free-tier keep-alive:** free Render web services spin down after a period without inbound HTTP traffic. When the service sleeps, the background poller and Telegram bot poller stop too. Use an external keep-alive monitor (for example a free uptime/cron service) to request `https://<your-render-service>.onrender.com/health` every 10–14 minutes so the service stays awake. The liveness endpoint (`GET` or `HEAD /health`) does not touch the database, so it is cheap to ping.
 
 ### Frontend on Vercel
 
@@ -426,7 +428,7 @@ Set `POLLING_ENABLED=true` to start `BackgroundPoller` from the FastAPI lifespan
 
 ### SmartESS / DessMonitor provider (`app/providers/smartess.py`)
 
-`SmartEssProvider` (registered as `"smartess"` in the default registry alongside `"mock"`) talks to the DessMonitor/Eybond public API at `SMARTESS_BASE_URL` (default `https://api.valueclouds.com/public/`). The trailing slash is normalized when building requests. Every request is a signed `GET` carrying `action`, `salt` (Unix milliseconds as a string), `sign`, and — after login — `token`:
+`SmartEssProvider` (registered as `"smartess"` in the default registry alongside `"mock"`) talks to the DessMonitor/Eybond public API at `SMARTESS_BASE_URL` (default `https://web.dessmonitor.com/public/`). Modern web-portal login sends a signed JSON `POST` to `SMARTESS_AUTH_URL` (default `https://api.valueclouds.com/ppr/web/dis/account/pub/authSource`); the trailing slash on the base URL is normalized when building requests. Every authenticated device/telemetry request is a signed `GET` carrying `action`, `salt` (Unix milliseconds as a string), `sign`, and — after login — `token`:
 
 | Step | Action | Extra query parameters | Signature |
 | --- | --- | --- | --- |
@@ -582,10 +584,11 @@ Settings are loaded by `pydantic-settings` from process environment variables, t
 | `POLL_INTERVAL_SECONDS` | `60` | Poll interval in seconds; must be `>= 5` |
 | `LOW_BATTERY_SOC_THRESHOLD` | `20.0` | SoC threshold percentage (`0..100`) for `low_battery` events |
 | `MAX_SOC_GAP_SECONDS` | `1800` | Gap longer than this re-anchors SoC from OCV instead of Coulomb counting |
-| `SMARTESS_BASE_URL` | `https://api.valueclouds.com/public/` | SmartESS / DessMonitor API base URL; trailing slash normalized |
+| `SMARTESS_BASE_URL` | `https://web.dessmonitor.com/public/` | SmartESS / DessMonitor API base URL; trailing slash normalized |
+| `SMARTESS_AUTH_URL` | `https://api.valueclouds.com/ppr/web/dis/account/pub/authSource` | Signed JSON login endpoint for the modern web-portal flow |
 | `SMARTESS_USERNAME` | _(blank)_ | SmartESS account username/email. Not exposed to the frontend |
 | `SMARTESS_PASSWORD` | _(blank)_ | SmartESS password (stored as `SecretStr`, scrubbed from logs/errors) |
-| `SMARTESS_COMPANY_KEY` | `bnrl_frRFjjf8M` | Public DessMonitor client company key |
+| `SMARTESS_COMPANY_KEY` | `bnrl_frRFjEz8Mkn` | Public DessMonitor client company key |
 | `SMARTESS_DEVCODE` | _(blank)_ | Optional fallback device devcode when listing/ID omits it |
 | `SMARTESS_DEVADDR` | `1` | Device address index used in signed telemetry requests |
 | `SMARTESS_PN` | _(blank)_ | Optional fallback product number / device listing fallback |
@@ -596,6 +599,9 @@ Settings are loaded by `pydantic-settings` from process environment variables, t
 | `TELEGRAM_CHAT_ID` | _(blank)_ | Target chat/channel id for alerts |
 | `TELEGRAM_ENABLED_EVENTS` | `grid_lost,grid_restored,low_battery,soc_calibrated` | Comma-separated event types that trigger alerts; whitespace trimmed, blanks ignored |
 | `TELEGRAM_TIMEOUT_SECONDS` | `10` | Explicit `httpx` timeout for Telegram requests; must be `> 0` |
+| `TELEGRAM_ALERT_LOCALE` | `en` | Alert/chart locale (`en` or `uk`); unsupported values fall back to `en` |
+| `TELEGRAM_BOT_COMMANDS_ENABLED` | `false` (Render: `true`) | Enable Telegram bot command polling (`/today`, `/charts`, `/status`, `/help`) |
+| `TELEGRAM_BOT_POLL_INTERVAL_SECONDS` | `5` | Delay between Telegram bot `getUpdates` poll cycles; must be `> 0` |
 
 All SmartESS values are optional: leaving them blank keeps mock devices fully functional, while a `smartess` poll fails cleanly with a clear "credentials are not configured" error. Compose passes these variables from the root `.env` into the backend container and always overrides `DATABASE_URL` to point at the `postgres` service.
 

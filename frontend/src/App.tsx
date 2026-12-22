@@ -44,19 +44,11 @@ import { KpiGrid } from './components/KpiGrid'
 import { ProfileDrawer } from './components/ProfileDrawer'
 import { ProfileSummary } from './components/ProfileSummary'
 import { TELEMETRY_RANGES, TelemetryCharts } from './components/TelemetryCharts'
+import { DAILY_TZ, todayInTimeZone } from './lib/daily'
 import { detectAlertLocale } from './lib/locale'
 
 const EVENTS_LIMIT = 50
 const DEFAULT_RANGE: TelemetryRangeKey = '24h'
-const DAILY_TZ = 'Europe/Kyiv'
-
-function todayLocalDate(): string {
-  const now = new Date()
-  const year = now.getFullYear()
-  const month = String(now.getMonth() + 1).padStart(2, '0')
-  const day = String(now.getDate()).padStart(2, '0')
-  return `${year}-${month}-${day}`
-}
 
 function rangeOption(range: TelemetryRangeKey) {
   return TELEMETRY_RANGES.find((option) => option.key === range) ?? TELEMETRY_RANGES[2]
@@ -120,7 +112,7 @@ export default function App() {
   const [eventsError, setEventsError] = useState<string | null>(null)
   const [diagnosticsRefreshToken, setDiagnosticsRefreshToken] = useState(0)
 
-  const [dailyDate, setDailyDate] = useState<string>(() => todayLocalDate())
+  const [dailyDate, setDailyDate] = useState<string>(() => todayInTimeZone(DAILY_TZ))
   const [dailyReport, setDailyReport] = useState<DailyReport | null>(null)
   const [dailyLoading, setDailyLoading] = useState(false)
   const [dailyError, setDailyError] = useState<string | null>(null)
@@ -156,6 +148,8 @@ export default function App() {
   const dailyDateRef = useRef<string>(dailyDate)
   const selectedIdRef = useRef<string | null>(selectedId)
   const dataTokenRef = useRef(0)
+  const dailyTokenRef = useRef(0)
+  const dailySendTokenRef = useRef(0)
   const refreshingRef = useRef(false)
   // Notices raised while switching selection (device created, device deleted) are
   // applied by the selection-change effect after it clears the previous device's state.
@@ -215,6 +209,9 @@ export default function App() {
       const silent = options.silent === true
       const token = dataTokenRef.current + 1
       dataTokenRef.current = token
+      const dailyToken = dailyTokenRef.current + 1
+      dailyTokenRef.current = dailyToken
+      const requestedDailyDate = dailyDateRef.current
       setDiagnosticsRefreshToken((value) => value + 1)
       if (!silent) {
         setDataLoading(true)
@@ -230,7 +227,7 @@ export default function App() {
           }),
           getDeviceEvents(deviceId, EVENTS_LIMIT),
           getBatteryProfile(deviceId),
-          getDailyTelemetry(deviceId, { date: dailyDateRef.current, tz: DAILY_TZ }),
+          getDailyTelemetry(deviceId, { date: requestedDailyDate, tz: DAILY_TZ }),
         ])
 
       if (dataTokenRef.current !== token) {
@@ -267,11 +264,15 @@ export default function App() {
         setEventsError(getErrorMessage(eventsResult.reason))
       }
 
-      if (dailyResult.status === 'fulfilled') {
-        setDailyReport(dailyResult.value)
-        setDailyError(null)
-      } else if (!silent) {
-        setDailyError(getErrorMessage(dailyResult.reason))
+      if (dailyTokenRef.current === dailyToken && dailyDateRef.current === requestedDailyDate) {
+        if (dailyResult.status === 'fulfilled') {
+          setDailyReport(dailyResult.value)
+          setDailyError(null)
+        } else if (!silent) {
+          setDailyReport(null)
+          setDailyError(getErrorMessage(dailyResult.reason))
+        }
+        setDailyLoading(false)
       }
 
       if (profileResult.status === 'fulfilled') {
@@ -346,10 +347,18 @@ export default function App() {
   // Reset per-device state and fetch fresh data whenever the selected device changes.
   useEffect(() => {
     dataTokenRef.current += 1
+    dailyTokenRef.current += 1
+    dailySendTokenRef.current += 1
     setLatest(null)
     setHistory([])
     setEvents([])
     setProfile(null)
+    setDailyReport(null)
+    setDailyLoading(false)
+    setDailyError(null)
+    setSendingDaily(false)
+    setDailySendMessage(null)
+    setDailySendError(null)
     setNoTelemetry(false)
     setLatestError(null)
     setHistoryError(null)
@@ -602,29 +611,41 @@ export default function App() {
 
   const handleDailyDateChange = useCallback(
     (next: string) => {
+      const token = dailyTokenRef.current + 1
+      dailyTokenRef.current = token
+      dailySendTokenRef.current += 1
       dailyDateRef.current = next
       setDailyDate(next)
+      setDailyReport(null)
+      setDailyError(null)
+      setDailyLoading(false)
+      setSendingDaily(false)
       setDailySendMessage(null)
       setDailySendError(null)
       const deviceId = selectedIdRef.current
       if (!deviceId) {
         return
       }
+      const isCurrent = () =>
+        selectedIdRef.current === deviceId &&
+        dailyTokenRef.current === token &&
+        dailyDateRef.current === next
       setDailyLoading(true)
       void getDailyTelemetry(deviceId, { date: next, tz: DAILY_TZ })
         .then((report) => {
-          if (selectedIdRef.current === deviceId) {
+          if (isCurrent()) {
             setDailyReport(report)
             setDailyError(null)
           }
         })
         .catch((error: unknown) => {
-          if (selectedIdRef.current === deviceId) {
+          if (isCurrent()) {
+            setDailyReport(null)
             setDailyError(getErrorMessage(error))
           }
         })
         .finally(() => {
-          if (selectedIdRef.current === deviceId) {
+          if (isCurrent()) {
             setDailyLoading(false)
           }
         })
@@ -634,32 +655,47 @@ export default function App() {
 
   const handleSendDailyCharts = useCallback(async (): Promise<void> => {
     const deviceId = selectedIdRef.current
-    if (!deviceId) {
-      setDailySendError('No device is selected.')
+    if (!deviceId || sendingDaily) {
+      if (!deviceId) {
+        setDailySendError('No device is selected.')
+      }
       return
     }
+    const token = dailySendTokenRef.current + 1
+    dailySendTokenRef.current = token
+    const sendDate = dailyDateRef.current
+    const isCurrent = () =>
+      selectedIdRef.current === deviceId &&
+      dailySendTokenRef.current === token &&
+      dailyDateRef.current === sendDate
     setSendingDaily(true)
     setDailySendMessage(null)
     setDailySendError(null)
     try {
       const result = await sendDailyCharts(deviceId, {
-        date: dailyDateRef.current,
+        date: sendDate,
         tz: DAILY_TZ,
         locale: alertLocale,
       })
-      if (result.mode === 'photo') {
-        setDailySendMessage(`Daily chart sent to Telegram (${result.day}).`)
-      } else {
-        setDailySendMessage(
-          `Chart image unavailable; sent a text summary instead (${result.day}).`,
-        )
+      if (isCurrent()) {
+        if (result.mode === 'photo') {
+          setDailySendMessage(`Daily chart sent to Telegram (${result.day}).`)
+        } else {
+          setDailySendMessage(
+            `Chart image unavailable; sent a text summary instead (${result.day}).`,
+          )
+        }
       }
     } catch (error) {
-      setDailySendError(getErrorMessage(error))
+      if (isCurrent()) {
+        setDailySendError(getErrorMessage(error))
+      }
     } finally {
-      setSendingDaily(false)
+      if (dailySendTokenRef.current === token) {
+        setSendingDaily(false)
+      }
     }
-  }, [alertLocale])
+  }, [alertLocale, sendingDaily])
 
   const handleRetryProfile = useCallback(() => {
     const deviceId = selectedIdRef.current

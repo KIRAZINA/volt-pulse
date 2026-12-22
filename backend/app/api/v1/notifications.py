@@ -10,7 +10,8 @@ from fastapi import APIRouter, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict
 
 from app.api.v1.deps import DbSession, get_device_or_404
-from app.core.locale import locale_from_accept_language, normalize_locale
+from app.core.locale import resolve_locale
+from app.domain.daily import parse_timezone
 from app.services.daily_delivery import deliver_daily_chart
 from app.services.notifications import EventNotifier
 
@@ -58,13 +59,7 @@ async def send_test_notification(
             ),
         )
 
-    accept_language = request.headers.get("accept-language")
-    if locale is not None and locale.strip():
-        resolved_locale: str | None = normalize_locale(locale)
-    elif accept_language and accept_language.strip():
-        resolved_locale = locale_from_accept_language(accept_language)
-    else:
-        resolved_locale = None
+    resolved_locale = resolve_locale(locale, request.headers.get("accept-language"))
     try:
         sent = await notifier.send_test_message(resolved_locale)
     except Exception as exc:
@@ -125,6 +120,13 @@ async def send_daily_chart(
     user still receives the numbers.
     """
     await get_device_or_404(db, device_id)
+    try:
+        parse_timezone(tz)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from None
     notifier = getattr(request.app.state, "notifier", None)
     if notifier is None:
         raise HTTPException(
@@ -135,14 +137,12 @@ async def send_daily_chart(
             ),
         )
 
-    accept_language = request.headers.get("accept-language")
-    if locale is not None and locale.strip():
-        resolved_locale = normalize_locale(locale)
-    elif accept_language and accept_language.strip():
-        resolved_locale = locale_from_accept_language(accept_language)
-    else:
-        settings_locale = getattr(request.app.state.settings, "alert_locale", None)
-        resolved_locale = normalize_locale(settings_locale)
+    settings_locale = getattr(request.app.state.settings, "alert_locale", None)
+    resolved_locale = resolve_locale(
+        locale,
+        request.headers.get("accept-language"),
+        settings_locale,
+    )
 
     report, mode, sent = await deliver_daily_chart(
         db,

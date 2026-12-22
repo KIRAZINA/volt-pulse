@@ -22,7 +22,7 @@ from app.api.v1.deps import (
     load_latest_sample,
 )
 from app.db.models import DeviceEvent, TelemetrySample
-from app.domain.daily import DailyReport, resolve_timezone, today_in
+from app.domain.daily import DailyReport, parse_timezone, today_in
 from app.domain.diagnostics import DiagnosticsEngine, DiagnosticsSample
 from app.schemas.diagnostics import DiagnosticsReportRead
 from app.schemas.telemetry import (
@@ -228,7 +228,13 @@ async def get_daily_telemetry(
 ) -> DailyReport:
     """Return one local day of consumption and grid-voltage data plus summary."""
     await get_device_or_404(db, device_id)
-    resolved_tz = resolve_timezone(tz)
+    try:
+        resolved_tz = parse_timezone(tz)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from None
     target_day = day if day is not None else today_in(resolved_tz)
     return await load_daily_report(db, device_id, target_day, tz)
 

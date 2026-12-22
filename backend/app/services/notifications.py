@@ -23,6 +23,8 @@ from app.domain.daily import DailyReport
 logger = get_logger(__name__)
 
 TELEGRAM_API_BASE = "https://api.telegram.org"
+TELEGRAM_PHOTO_CAPTION_MAX = 1024
+TELEGRAM_MESSAGE_MAX = 4096
 DEFAULT_ENABLED_EVENTS: frozenset[str] = frozenset(
     {"grid_lost", "grid_restored", "low_battery", "soc_calibrated"}
 )
@@ -67,6 +69,22 @@ class EventNotifier(Protocol):
 
     async def send_test_message(self, locale: str | None = None) -> bool:
         """Send a connectivity check; return ``True`` when it was accepted."""
+
+    async def send_text(self, text: str) -> bool:
+        """Send a plain-text message; return ``True`` when it was accepted."""
+
+    async def send_photo(self, photo_bytes: bytes, caption: str) -> bool:
+        """Send a photo with a caption; return ``True`` when it was accepted."""
+
+
+def truncate_telegram_text(text: str, limit: int) -> str:
+    """Clamp text to Telegram's character limit with a localized-safe ellipsis."""
+    if limit <= 0:
+        return ""
+    if len(text) <= limit:
+        return text
+    clipped = text[: limit - 1].rstrip()
+    return f"{clipped}…"
 
 
 def format_test_message(locale: str | None = None) -> str:
@@ -148,6 +166,9 @@ _DAILY_STRINGS: dict[str, dict[str, str]] = {
         "grid_none": "Grid: no voltage data",
         "peak": "Consumption: peak {peak:.0f} W, avg {avg:.0f} W",
         "peak_estimated": "Consumption: peak ~{peak:.0f} W, avg ~{avg:.0f} W (estimated)",
+        "peak_mixed": (
+            "Consumption: peak {peak:.0f} W, avg {avg:.0f} W (mixed measured + estimated)"
+        ),
         "percent": "Load: peak {peak:.0f}%, avg {avg:.0f}%",
         "no_data": "No telemetry recorded for this day.",
         "hours": "{h} h {m} min",
@@ -161,6 +182,10 @@ _DAILY_STRINGS: dict[str, dict[str, str]] = {
         "grid_none": "Мережа: немає даних про напругу",
         "peak": "Споживання: пік {peak:.0f} Вт, сер. {avg:.0f} Вт",  # noqa: RUF001
         "peak_estimated": "Споживання: пік ~{peak:.0f} Вт, сер. ~{avg:.0f} Вт (оцінка)",  # noqa: RUF001
+        "peak_mixed": (
+            "Споживання: пік {peak:.0f} Вт, сер. {avg:.0f} Вт "  # noqa: RUF001
+            "(виміряно + оцінка)"
+        ),
         "percent": "Навантаження: пік {peak:.0f}%, сер. {avg:.0f}%",  # noqa: RUF001
         "no_data": "За цей день телеметрії немає.",  # noqa: RUF001
         "hours": "{h} год {m} хв",
@@ -208,15 +233,27 @@ def format_daily_caption(report: DailyReport, locale: str | None = None) -> str:
     else:
         lines.append(strings["grid_none"])
 
-    if summary.peak_consumption_watts is not None and summary.avg_consumption_watts is not None:
-        key = "peak_estimated" if summary.estimated_sample_count > 0 else "peak"
+    has_watts = (
+        summary.peak_consumption_watts is not None and summary.avg_consumption_watts is not None
+    )
+    if has_watts:
+        if summary.measured_sample_count > 0 and summary.estimated_sample_count > 0:
+            key = "peak_mixed"
+        elif summary.estimated_sample_count > 0:
+            key = "peak_estimated"
+        else:
+            key = "peak"
         lines.append(
             strings[key].format(
                 peak=summary.peak_consumption_watts,
                 avg=summary.avg_consumption_watts,
             )
         )
-    elif summary.peak_load_percent is not None and summary.avg_load_percent is not None:
+    if (
+        summary.peak_load_percent is not None
+        and summary.avg_load_percent is not None
+        and (not has_watts or summary.load_percent_sample_count > 0)
+    ):
         lines.append(
             strings["percent"].format(
                 peak=summary.peak_load_percent,
@@ -272,7 +309,10 @@ class TelegramNotifier:
     async def send_photo(self, photo_bytes: bytes, caption: str) -> bool:
         """Upload a PNG image so Telegram shows it inline, not as a document."""
         url = f"{TELEGRAM_API_BASE}/bot{self._bot_token}/sendPhoto"
-        data = {"chat_id": self._chat_id, "caption": caption}
+        data = {
+            "chat_id": self._chat_id,
+            "caption": truncate_telegram_text(caption, TELEGRAM_PHOTO_CAPTION_MAX),
+        }
         files = {"photo": ("daily-chart.png", photo_bytes, "image/png")}
         try:
             async with httpx.AsyncClient(
@@ -295,7 +335,7 @@ class TelegramNotifier:
         url = f"{TELEGRAM_API_BASE}/bot{self._bot_token}/sendMessage"
         payload = {
             "chat_id": self._chat_id,
-            "text": text,
+            "text": truncate_telegram_text(text, TELEGRAM_MESSAGE_MAX),
             "disable_web_page_preview": True,
         }
         try:

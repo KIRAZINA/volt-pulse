@@ -68,6 +68,9 @@ class FakeResult[ModelT]:
     def scalars(self) -> FakeScalarResult[ModelT]:
         return FakeScalarResult(self._rows)
 
+    def all(self) -> list[ModelT]:
+        return list(self._rows)
+
     def scalar_one_or_none(self) -> ModelT | None:
         return self.scalars().one_or_none()
 

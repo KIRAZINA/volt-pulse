@@ -26,6 +26,10 @@ services:
         sync: false
       - key: SMARTESS_AUTH_URL
         sync: false
+      - key: SMARTESS_DEVCODE
+        sync: false
+      - key: SMARTESS_DEVADDR
+        sync: false
       - key: SMARTESS_PN
         sync: false
       - key: SMARTESS_SN

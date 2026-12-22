@@ -56,6 +56,9 @@ RequestHandler = Callable[[httpx.Request], httpx.Response]
 def _make_settings(**overrides: object) -> Settings:
     values: dict[str, object] = {
         "smartess_base_url": BASE_URL,
+        # Most provider tests exercise the legacy signed-GET login flow; the
+        # modern JSON login flow is enabled explicitly where it is tested.
+        "smartess_auth_url": None,
         "smartess_username": TEST_USERNAME,
         "smartess_password": TEST_PASSWORD,
         "smartess_company_key": TEST_COMPANY_KEY,

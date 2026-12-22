@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import date
 from typing import Literal
 from uuid import UUID
@@ -16,7 +17,7 @@ from app.domain.daily import (
     DailyReport,
     DailySample,
     local_day_bounds,
-    resolve_timezone,
+    parse_timezone,
     today_in,
 )
 from app.services.chart_render import render_daily_png
@@ -34,10 +35,18 @@ async def load_daily_report(
     tz_name: str | None,
 ) -> DailyReport:
     """Load one local day of samples and aggregate them into a daily report."""
-    tz = resolve_timezone(tz_name)
+    tz = parse_timezone(tz_name)
     window_start, window_end = local_day_bounds(day, tz)
     statement = (
-        select(TelemetrySample)
+        select(
+            TelemetrySample.timestamp,
+            TelemetrySample.battery_voltage,
+            TelemetrySample.battery_current,
+            TelemetrySample.mode,
+            TelemetrySample.grid_voltage,
+            TelemetrySample.load_watts,
+            TelemetrySample.load_percent,
+        )
         .where(
             TelemetrySample.device_id == device_id,
             TelemetrySample.timestamp >= window_start,
@@ -46,7 +55,7 @@ async def load_daily_report(
         .order_by(TelemetrySample.timestamp.asc(), TelemetrySample.id.asc())
     )
     result = await session.execute(statement)
-    rows = result.scalars().all()
+    rows = result.all()
     samples = [
         DailySample(
             timestamp=row.timestamp,
@@ -76,15 +85,14 @@ async def deliver_daily_chart(
     Returns ``(report, mode, sent)``. Rendering failures never raise; they
     degrade to a text-only summary so the numbers still arrive.
     """
-    resolved_tz = resolve_timezone(tz_name)
+    resolved_tz = parse_timezone(tz_name)
     target_day = day if day is not None else today_in(resolved_tz)
     report = await load_daily_report(session, device_id, target_day, tz_name)
     caption = format_daily_caption(report, locale)
 
-    sent = False
+    png: bytes | None = None
     try:
-        png = render_daily_png(report, locale)
-        sent = await notifier.send_photo(png, caption)
+        png = await asyncio.to_thread(render_daily_png, report, locale)
     except Exception as exc:
         logger.warning(
             "Daily chart rendering failed; falling back to text",
@@ -93,7 +101,20 @@ async def deliver_daily_chart(
                 "error_type": type(exc).__name__,
             },
         )
-        sent = False
+
+    sent = False
+    if png is not None:
+        try:
+            sent = await notifier.send_photo(png, caption)
+        except Exception as exc:
+            logger.warning(
+                "Daily chart photo upload failed; falling back to text",
+                extra={
+                    "event": "notifications.daily_chart_photo_failed",
+                    "error_type": type(exc).__name__,
+                },
+            )
+            sent = False
 
     if sent:
         return report, "photo", True

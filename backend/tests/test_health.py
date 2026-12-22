@@ -59,6 +59,13 @@ async def test_liveness_health_does_not_require_database(client: AsyncClient) ->
     }
 
 
+async def test_liveness_head_returns_200_with_empty_body(client: AsyncClient) -> None:
+    response = await client.head("/health")
+
+    assert response.status_code == 200
+    assert response.content == b""
+
+
 async def test_readiness_health_reports_ok_when_database_responds(
     client: AsyncClient,
     install_fake_db: Callable[[_FakeSession], None],
@@ -95,3 +102,29 @@ async def test_readiness_health_returns_503_when_database_is_unavailable(
         "version": settings.app_version,
         "database": "unavailable",
     }
+
+
+async def test_readiness_head_reports_status_without_body(
+    client: AsyncClient,
+    install_fake_db: Callable[[_FakeSession], None],
+) -> None:
+    session = _FakeSession()
+    install_fake_db(session)
+
+    response = await client.head("/api/v1/health")
+
+    assert response.status_code == 200
+    assert response.content == b""
+    assert session.statements == ["SELECT 1"]
+
+
+async def test_readiness_head_returns_503_when_database_is_unavailable(
+    client: AsyncClient,
+    install_fake_db: Callable[[_FakeSession], None],
+) -> None:
+    install_fake_db(_FakeSession(error=SQLAlchemyError("connection refused")))
+
+    response = await client.head("/api/v1/health")
+
+    assert response.status_code == 503
+    assert response.content == b""

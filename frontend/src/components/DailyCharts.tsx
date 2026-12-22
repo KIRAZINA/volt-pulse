@@ -1,10 +1,9 @@
 import { useMemo } from 'react'
 import {
   Area,
-  AreaChart,
   CartesianGrid,
+  ComposedChart,
   Line,
-  LineChart,
   ReferenceArea,
   ResponsiveContainer,
   Tooltip,
@@ -13,7 +12,18 @@ import {
 } from 'recharts'
 import { CalendarDays, Loader2, Send } from 'lucide-react'
 
-import type { DailyPoint, DailyReport } from '../api/types'
+import type { DailyReport } from '../api/types'
+import {
+  DAILY_TZ,
+  buildGridBands,
+  buildTimeTicks,
+  consumptionInfo,
+  dailyBounds,
+  hasSinglePoint,
+  localHourLabel,
+  toChartPoints,
+  withGapMarkers,
+} from '../lib/daily'
 import { formatNumber } from '../lib/format'
 
 interface DailyChartsProps {
@@ -28,17 +38,10 @@ interface DailyChartsProps {
   sendError: string | null
 }
 
-interface ChartPoint {
-  hour: string
-  hourValue: number
-  consumptionWatts: number | null
-  loadPercent: number | null
-  gridVoltage: number | null
-  gridPresent: boolean
-}
-
 const COLORS = {
   consumption: '#38bdf8',
+  estimated: '#fbbf24',
+  percent: '#fb923c',
   voltage: '#2dd4bf',
   gridOn: '#34d399',
   gridOff: '#f87171',
@@ -59,46 +62,8 @@ const TOOLTIP_STYLE = {
   padding: '8px 12px',
 } as const
 
-function localHourLabel(timestamp: string, timeZone: string): string {
-  try {
-    return new Intl.DateTimeFormat('uk-UA', {
-      hour: '2-digit',
-      minute: '2-digit',
-      timeZone,
-    }).format(new Date(timestamp))
-  } catch {
-    return timestamp.slice(11, 16)
-  }
-}
-
-function toChartPoints(points: DailyPoint[], timeZone: string): ChartPoint[] {
-  return points.map((point) => {
-    const date = new Date(point.timestamp)
-    const hourValue = Number.isNaN(date.getTime()) ? 0 : date.getTime()
-    return {
-      hour: localHourLabel(point.timestamp, timeZone),
-      hourValue,
-      consumptionWatts: point.consumption_watts,
-      loadPercent: point.load_percent,
-      gridVoltage: point.grid_voltage,
-      gridPresent: point.grid_present,
-    }
-  })
-}
-
-function consumptionBadge(report: DailyReport): string {
-  const { measured_sample_count, estimated_sample_count, load_percent_sample_count } =
-    report.summary
-  if (measured_sample_count >= estimated_sample_count && measured_sample_count > 0) {
-    return 'Measured W'
-  }
-  if (estimated_sample_count > 0) {
-    return 'Estimated W'
-  }
-  if (load_percent_sample_count > 0) {
-    return '% load'
-  }
-  return 'No data'
+function dotProps(color: string, singlePoint: boolean) {
+  return { r: singlePoint ? 5 : 2.5, strokeWidth: 0, fill: color }
 }
 
 export function DailyCharts({
@@ -112,11 +77,31 @@ export function DailyCharts({
   sendMessage,
   sendError,
 }: DailyChartsProps) {
-  const points = useMemo(
-    () => (report ? toChartPoints(report.points, report.timezone) : []),
-    [report],
+  const timeZone = report?.timezone ?? DAILY_TZ
+  const rawPoints = useMemo(
+    () => (report ? toChartPoints(report.points, timeZone) : []),
+    [report, timeZone],
   )
-  const usesPercent = report ? consumptionBadge(report) === '% load' : false
+  const points = useMemo(() => withGapMarkers(rawPoints), [rawPoints])
+  const singlePoint = useMemo(() => hasSinglePoint(rawPoints), [rawPoints])
+  const consumption = useMemo(() => consumptionInfo(rawPoints), [rawPoints])
+  const bands = useMemo(() => buildGridBands(points), [points])
+  const bounds = useMemo(() => dailyBounds(report), [report])
+  const ticks = useMemo(
+    () => (bounds ? buildTimeTicks(bounds[0], bounds[1]) : []),
+    [bounds],
+  )
+  const xDomain: [number, number] | ['dataMin', 'dataMax'] = bounds ?? ['dataMin', 'dataMax']
+  const tickFormatter = (value: number) => localHourLabel(Number(value), timeZone)
+  const labelFormatter = (value: unknown) =>
+    typeof value === 'number' || typeof value === 'string'
+      ? localHourLabel(Number(value), timeZone)
+      : ''
+  const usesWatts = consumption.hasMeasured || consumption.hasEstimated
+  const usesPercent = consumption.hasPercent
+  const usesSecondaryPercent = usesWatts && usesPercent
+  const primarySuffix = usesWatts ? 'W' : usesPercent ? '%' : ''
+  const sendDisabled = sending || loading || !report
 
   return (
     <section className="daily-charts" aria-label="Daily consumption and grid charts">
@@ -137,14 +122,19 @@ export function DailyCharts({
             type="button"
             className="btn btn-secondary btn-sm"
             onClick={() => void onSendTelegram()}
-            disabled={sending}
+            disabled={sendDisabled}
+            title={
+              sendDisabled && !sending
+                ? 'Load a daily report before sending it to Telegram'
+                : undefined
+            }
           >
             {sending ? (
               <Loader2 size={14} className="spin" aria-hidden="true" />
             ) : (
               <Send size={14} aria-hidden="true" />
             )}
-            {sending ? 'Sending…' : "Send Today's Charts to Telegram"}
+            {sending ? 'Sending…' : `Send Chart for ${date} to Telegram`}
           </button>
         </div>
       </header>
@@ -178,57 +168,120 @@ export function DailyCharts({
               <div className="panel-title-group">
                 <div>
                   <h3 className="panel-title">Consumption</h3>
-                  <p className="panel-subtitle">
-                    {usesPercent ? 'Load % of inverter rating' : 'Apartment consumption (W)'}
-                  </p>
+                  <p className="panel-subtitle">{consumption.subtitle}</p>
                 </div>
               </div>
-              <span className="count-pill">{consumptionBadge(report)}</span>
+              <span className="count-pill">{consumption.badge}</span>
             </header>
             <div className="chart-body">
               {points.length === 0 ? (
                 <div className="chart-state">No telemetry for this day.</div>
               ) : (
                 <ResponsiveContainer width="100%" height={240}>
-                  <AreaChart data={points} margin={{ top: 10, right: 16, left: -8, bottom: 0 }}>
+                  <ComposedChart
+                    data={points}
+                    margin={{ top: 10, right: 16, left: -8, bottom: 0 }}
+                  >
                     <CartesianGrid stroke={COLORS.grid} strokeDasharray="3 5" vertical={false} />
                     <XAxis
-                      dataKey="hour"
+                      type="number"
+                      dataKey="time"
+                      scale="time"
+                      domain={xDomain}
+                      ticks={ticks.length > 0 ? ticks : undefined}
+                      tickFormatter={tickFormatter}
                       tick={{ fill: COLORS.tick, fontSize: 11 }}
                       axisLine={{ stroke: COLORS.axis }}
                       tickLine={false}
                       minTickGap={28}
                     />
                     <YAxis
+                      yAxisId="primary"
                       tick={{ fill: COLORS.tick, fontSize: 11 }}
                       axisLine={false}
                       tickLine={false}
                       width={46}
+                      tickFormatter={(value: number) => formatNumber(value, 0) + primarySuffix}
                     />
-                    <Tooltip contentStyle={TOOLTIP_STYLE} isAnimationActive={false} />
-                    {usesPercent ? (
+                    {usesSecondaryPercent ? (
+                      <YAxis
+                        yAxisId="percent"
+                        orientation="right"
+                        domain={[0, 100]}
+                        tick={{ fill: COLORS.tick, fontSize: 11 }}
+                        axisLine={false}
+                        tickLine={false}
+                        width={40}
+                        tickFormatter={(value: number) => `${formatNumber(value, 0)}%`}
+                      />
+                    ) : null}
+                    <Tooltip
+                      contentStyle={TOOLTIP_STYLE}
+                      labelFormatter={labelFormatter}
+                      isAnimationActive={false}
+                    />
+                    {consumption.hasMeasured ? (
+                      <Area
+                        type="monotone"
+                        dataKey="measuredWatts"
+                        name="Consumption (W)"
+                        yAxisId="primary"
+                        stroke={COLORS.consumption}
+                        fill={COLORS.consumption}
+                        fillOpacity={0.18}
+                        connectNulls={false}
+                        dot={dotProps(COLORS.consumption, singlePoint)}
+                        activeDot={{ r: singlePoint ? 6 : 4 }}
+                        isAnimationActive={false}
+                      />
+                    ) : null}
+                    {consumption.hasEstimated ? (
+                      <Area
+                        type="monotone"
+                        dataKey="estimatedWatts"
+                        name="Estimated consumption (~W)"
+                        yAxisId="primary"
+                        stroke={COLORS.estimated}
+                        fill={COLORS.estimated}
+                        fillOpacity={0.12}
+                        strokeDasharray="5 4"
+                        connectNulls={false}
+                        dot={dotProps(COLORS.estimated, singlePoint)}
+                        activeDot={{ r: singlePoint ? 6 : 4 }}
+                        isAnimationActive={false}
+                      />
+                    ) : null}
+                    {usesSecondaryPercent ? (
+                      <Line
+                        type="monotone"
+                        dataKey="loadPercent"
+                        name="Load % fallback"
+                        yAxisId="percent"
+                        stroke={COLORS.percent}
+                        strokeWidth={2}
+                        strokeDasharray="4 3"
+                        connectNulls={false}
+                        dot={dotProps(COLORS.percent, singlePoint)}
+                        activeDot={{ r: singlePoint ? 6 : 4 }}
+                        isAnimationActive={false}
+                      />
+                    ) : null}
+                    {!usesWatts && usesPercent ? (
                       <Area
                         type="monotone"
                         dataKey="loadPercent"
                         name="Load %"
+                        yAxisId="primary"
                         stroke={COLORS.consumption}
                         fill={COLORS.consumption}
                         fillOpacity={0.18}
+                        connectNulls={false}
+                        dot={dotProps(COLORS.consumption, singlePoint)}
+                        activeDot={{ r: singlePoint ? 6 : 4 }}
                         isAnimationActive={false}
                       />
-                    ) : (
-                      <Area
-                        type="monotone"
-                        dataKey="consumptionWatts"
-                        name="Consumption (W)"
-                        stroke={COLORS.consumption}
-                        fill={COLORS.consumption}
-                        fillOpacity={0.18}
-                        connectNulls
-                        isAnimationActive={false}
-                      />
-                    )}
-                  </AreaChart>
+                    ) : null}
+                  </ComposedChart>
                 </ResponsiveContainer>
               )}
             </div>
@@ -250,10 +303,18 @@ export function DailyCharts({
                 <div className="chart-state">No telemetry for this day.</div>
               ) : (
                 <ResponsiveContainer width="100%" height={240}>
-                  <LineChart data={points} margin={{ top: 10, right: 16, left: -8, bottom: 0 }}>
+                  <ComposedChart
+                    data={points}
+                    margin={{ top: 10, right: 16, left: -8, bottom: 0 }}
+                  >
                     <CartesianGrid stroke={COLORS.grid} strokeDasharray="3 5" vertical={false} />
                     <XAxis
-                      dataKey="hour"
+                      type="number"
+                      dataKey="time"
+                      scale="time"
+                      domain={xDomain}
+                      ticks={ticks.length > 0 ? ticks : undefined}
+                      tickFormatter={tickFormatter}
                       tick={{ fill: COLORS.tick, fontSize: 11 }}
                       axisLine={{ stroke: COLORS.axis }}
                       tickLine={false}
@@ -264,30 +325,35 @@ export function DailyCharts({
                       axisLine={false}
                       tickLine={false}
                       width={46}
+                      tickFormatter={(value: number) => `${formatNumber(value, 0)}V`}
                     />
-                    <Tooltip contentStyle={TOOLTIP_STYLE} isAnimationActive={false} />
-                    {points.map((point, index) =>
-                      index > 0 && point.gridPresent !== points[index - 1].gridPresent ? (
-                        <ReferenceArea
-                          key={`band-${point.hourValue}`}
-                          x1={points[index - 1].hour}
-                          x2={point.hour}
-                          fill={point.gridPresent ? COLORS.gridOn : COLORS.gridOff}
-                          fillOpacity={0.16}
-                        />
-                      ) : null,
-                    )}
+                    <Tooltip
+                      contentStyle={TOOLTIP_STYLE}
+                      labelFormatter={labelFormatter}
+                      isAnimationActive={false}
+                    />
+                    {bands.map((band, index) => (
+                      <ReferenceArea
+                        key={`band-${band.state}-${band.start}-${index}`}
+                        x1={band.start}
+                        x2={band.end}
+                        fill={band.state === 'on' ? COLORS.gridOn : COLORS.gridOff}
+                        fillOpacity={0.16}
+                        ifOverflow="hidden"
+                      />
+                    ))}
                     <Line
                       type="monotone"
                       dataKey="gridVoltage"
                       name="Grid voltage (V)"
                       stroke={COLORS.voltage}
                       strokeWidth={2.4}
-                      dot={false}
-                      connectNulls
+                      connectNulls={false}
+                      dot={dotProps(COLORS.voltage, singlePoint)}
+                      activeDot={{ r: singlePoint ? 6 : 4 }}
                       isAnimationActive={false}
                     />
-                  </LineChart>
+                  </ComposedChart>
                 </ResponsiveContainer>
               )}
             </div>

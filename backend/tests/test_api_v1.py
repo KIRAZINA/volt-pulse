@@ -1251,6 +1251,24 @@ async def test_daily_telemetry_returns_404_for_unknown_device(
     assert response.status_code == 404
 
 
+@pytest.mark.parametrize("tz", ["", "   ", "Mars/Phobos"])
+async def test_daily_endpoints_reject_invalid_timezone(
+    client: AsyncClient,
+    fake_db: FakeDatabase,
+    tz: str,
+) -> None:
+    device = await _create_device(client, external_device_id="daily-invalid-tz")
+    device_id = UUID(str(device["id"]))
+
+    for path in (
+        f"/api/v1/devices/{device_id}/telemetry/daily",
+        f"/api/v1/devices/{device_id}/charts/daily.png",
+    ):
+        response = await client.get(path, params={"date": "2026-12-20", "tz": tz})
+        assert response.status_code == 422
+        assert "timezone" in response.json()["detail"].lower()
+
+
 async def test_daily_telemetry_estimates_battery_power_when_load_watts_missing(
     client: AsyncClient,
     fake_db: FakeDatabase,

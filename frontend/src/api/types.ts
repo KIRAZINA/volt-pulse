@@ -190,12 +190,12 @@ export type ConsumptionSource =
   | 'load_percent'
   | 'none'
 
-export type GridState = 'on' | 'off'
+export type GridState = 'on' | 'off' | 'unknown'
 
 export interface DailyPoint {
   timestamp: string
   grid_voltage: number | null
-  grid_present: boolean
+  grid_present: boolean | null
   grid_state: GridState
   consumption_watts: number | null
   consumption_source: ConsumptionSource
