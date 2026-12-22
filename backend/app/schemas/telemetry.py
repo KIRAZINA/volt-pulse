@@ -53,12 +53,13 @@ class DeviceEventRead(BaseModel):
 
 
 class TelemetryLatestResponse(BaseModel):
-    """Latest telemetry sample plus estimated runtime at current load."""
+    """Latest sample with discharge runtime and charging ETA when applicable."""
 
     model_config = ConfigDict(from_attributes=True)
 
     sample: TelemetrySampleRead
     runtime_hours: float | None
+    estimated_charge_minutes: float | None = None
 
 
 class PollResponse(BaseModel):
@@ -68,6 +69,7 @@ class PollResponse(BaseModel):
 
     sample: TelemetrySampleRead
     runtime_hours: float | None
+    estimated_charge_minutes: float | None = None
     events: list[DeviceEventRead]
 
 

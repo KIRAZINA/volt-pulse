@@ -34,7 +34,11 @@ from app.schemas.telemetry import (
     TelemetrySampleRead,
 )
 from app.services.daily_delivery import load_daily_report
-from app.services.telemetry import domain_profile_from_orm, estimate_runtime_for_sample
+from app.services.telemetry import (
+    domain_profile_from_orm,
+    estimate_charge_for_sample,
+    estimate_runtime_for_sample,
+)
 
 router = APIRouter(tags=["telemetry"])
 
@@ -167,6 +171,7 @@ async def get_latest_telemetry(
     return TelemetryLatestResponse(
         sample=TelemetrySampleRead.model_validate(sample),
         runtime_hours=runtime_hours,
+        estimated_charge_minutes=estimate_charge_for_sample(sample, profile),
     )
 
 
@@ -357,6 +362,7 @@ async def calibrate_device_soc(
     return TelemetryLatestResponse(
         sample=TelemetrySampleRead.model_validate(calibration.sample),
         runtime_hours=runtime_hours,
+        estimated_charge_minutes=estimate_charge_for_sample(calibration.sample, profile),
     )
 
 
@@ -425,6 +431,7 @@ async def poll_device_now(
     return PollResponse(
         sample=TelemetrySampleRead.model_validate(sample),
         runtime_hours=poll_result.runtime_hours,
+        estimated_charge_minutes=estimate_charge_for_sample(sample, device.battery_profile),
         events=[DeviceEventRead.model_validate(event) for event in poll_result.events],
     )
 

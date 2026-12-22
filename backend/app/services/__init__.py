@@ -8,6 +8,7 @@ from app.services.telemetry import (
     PollResult,
     TelemetryService,
     domain_profile_from_orm,
+    estimate_charge_for_sample,
     estimate_runtime_for_sample,
 )
 
@@ -17,5 +18,6 @@ __all__ = [
     "PollResult",
     "TelemetryService",
     "domain_profile_from_orm",
+    "estimate_charge_for_sample",
     "estimate_runtime_for_sample",
 ]

@@ -125,6 +125,19 @@ def estimate_runtime_for_sample(
     )
 
 
+def estimate_charge_for_sample(
+    sample: TelemetrySample,
+    orm_profile: BatteryProfileModel | None,
+) -> float | None:
+    """Compute the charge ETA dynamically from a saved sample and battery profile."""
+    if sample.calc_soc is None:
+        return None
+    resolved = SoCEngine.resolve_profile(
+        domain_profile_from_orm(orm_profile), sample.battery_voltage
+    )
+    return SoCEngine.estimate_charge_minutes(sample.calc_soc, sample.battery_current, resolved)
+
+
 class TelemetryService:
     """Ingest telemetry snapshots and poll configured inverter providers.
 

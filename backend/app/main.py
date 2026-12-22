@@ -26,7 +26,11 @@ from app.services.daily_delivery import deliver_daily_chart, deliver_daily_summa
 from app.services.notifications import build_telegram_notifier
 from app.services.poller import BackgroundPoller
 from app.services.telegram_bot import StatusSnapshot, TelegramBotCommandPoller
-from app.services.telemetry import TelemetryService, estimate_runtime_for_sample
+from app.services.telemetry import (
+    TelemetryService,
+    estimate_charge_for_sample,
+    estimate_runtime_for_sample,
+)
 
 logger = get_logger(__name__)
 
@@ -242,6 +246,7 @@ def _make_status_getter(app: FastAPI) -> Callable[[], Awaitable[StatusSnapshot |
                 ),
                 soc_percent=float(sample.calc_soc) if sample.calc_soc is not None else None,
                 runtime_hours=runtime_hours,
+                estimated_charge_minutes=estimate_charge_for_sample(sample, device.battery_profile),
                 sample_timestamp=sample.timestamp,
             )
 

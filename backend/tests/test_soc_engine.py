@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import FrozenInstanceError
 from datetime import UTC, datetime, timedelta, timezone
+from types import SimpleNamespace
+from typing import cast
 
 import pytest
 
@@ -697,6 +699,55 @@ def test_estimate_runtime_hours_discharging_reserve_and_idle_cases() -> None:
     assert SoCEngine.estimate_runtime_hours(80.0, -0.06, profile) is not None
     assert SoCEngine.estimate_runtime_hours(30.0, -10.0, profile, reserve_soc=30.0) is None
     assert SoCEngine.estimate_runtime_hours(20.0, -10.0, profile, reserve_soc=30.0) is None
+
+
+def test_estimate_charge_minutes_uses_capacity_and_efficiency() -> None:
+    profile = _resolved_48v_lifepo4(capacity_ah=200.0)
+    assert SoCEngine.estimate_charge_minutes(80.0, 20.0, profile) == pytest.approx(
+        (200.0 * 0.2 / (20.0 * 0.95)) * 60.0
+    )
+    assert SoCEngine.estimate_charge_minutes(80.0, 1.0, profile) is not None
+
+
+@pytest.mark.parametrize(
+    ("soc", "current"),
+    [
+        (None, 10.0),
+        (50.0, 0.99),
+        (50.0, 0.0),
+        (50.0, -10.0),
+        (99.5, 10.0),
+        (100.0, 10.0),
+        (-1.0, 10.0),
+        (float("nan"), 10.0),
+        (50.0, float("inf")),
+    ],
+)
+def test_estimate_charge_minutes_requires_valid_active_charging(
+    soc: float | None, current: float
+) -> None:
+    assert SoCEngine.estimate_charge_minutes(soc, current, _resolved_48v_lifepo4()) is None
+
+
+@pytest.mark.parametrize("capacity", [0.0, -1.0, float("inf"), float("nan")])
+def test_estimate_charge_minutes_rejects_invalid_capacity(capacity: float) -> None:
+    # Simulate a malformed profile even though normal profile construction rejects zero.
+    profile = cast(
+        ResolvedBatteryProfile, SimpleNamespace(capacity_ah=capacity, charge_efficiency=0.95)
+    )
+    assert SoCEngine.estimate_charge_minutes(50.0, 10.0, profile) is None
+
+
+def test_estimate_charge_minutes_rejects_excessive_eta() -> None:
+    assert SoCEngine.estimate_charge_minutes(0.0, 1.0, _resolved_48v_lifepo4(10000.0)) is None
+
+
+@pytest.mark.parametrize("efficiency", [0.0, -1.0, 1.1, float("inf"), float("nan")])
+def test_estimate_charge_minutes_rejects_invalid_efficiency(efficiency: float) -> None:
+    profile = cast(
+        ResolvedBatteryProfile, SimpleNamespace(capacity_ah=100.0, charge_efficiency=efficiency)
+    )
+    assert SoCEngine.estimate_charge_minutes(50.0, 10.0, profile) is None
 
 
 def test_soc_state_is_immutable_and_normalizes_timestamp_to_utc() -> None:

@@ -21,6 +21,7 @@ import httpx
 from app.core.config import Settings
 from app.core.locale import normalize_locale
 from app.core.logging import get_logger
+from app.domain.soc_engine import FULL_CHARGE_SOC_THRESHOLD
 from app.services.alerts import MuteState
 from app.services.notifications import TelegramNotifier, format_duration_compact
 
@@ -88,6 +89,8 @@ _MESSAGES: dict[str, dict[str, str]] = {
         ),
         "battery_no_soc": "Battery: {voltage:.1f} V / {current:.1f} A / {power:.1f} W / SoC n/a",
         "runtime": "Estimated runtime: ~{duration}",
+        "charge_eta": "~{duration} to full",
+        "full": "Battery status: Fully charged",
         "charging": "Battery status: Charging",
         "discharging": "Battery status: Discharging",
         "idle": "Battery status: Idle",
@@ -112,6 +115,8 @@ _MESSAGES: dict[str, dict[str, str]] = {
         ),
         "battery_no_soc": "Батарея: {voltage:.1f} В / {current:.1f} А / {power:.1f} Вт / SoC n/a",  # noqa: RUF001
         "runtime": "Орієнтовний час роботи: ~{duration}",
+        "charge_eta": "~{duration} до 100%",
+        "full": "Стан батареї: повністю заряджена",
         "charging": "Стан батареї: заряджається",
         "discharging": "Стан батареї: розряджається",
         "idle": "Стан батареї: без навантаження",
@@ -176,6 +181,7 @@ class StatusSnapshot:
     soc_percent: float | None = None
     runtime_hours: float | None = None
     sample_timestamp: datetime | None = None
+    estimated_charge_minutes: float | None = None
 
 
 def _normalize_utc(value: datetime) -> datetime:
@@ -246,8 +252,20 @@ def format_status_message(
                     duration=format_duration_compact(snapshot.runtime_hours * 3600.0, resolved)
                 )
             )
+        elif current_amps >= 0.0 and (
+            snapshot.soc_percent is not None and snapshot.soc_percent >= FULL_CHARGE_SOC_THRESHOLD
+        ):
+            lines.append(strings["full"])
         elif current_amps > 0.0:
             lines.append(strings["charging"])
+            if snapshot.estimated_charge_minutes is not None:
+                lines.append(
+                    strings["charge_eta"].format(
+                        duration=format_duration_compact(
+                            snapshot.estimated_charge_minutes * 60.0, resolved
+                        )
+                    )
+                )
         elif current_amps < 0.0:
             lines.append(strings["discharging"])
         else:

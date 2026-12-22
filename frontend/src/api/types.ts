@@ -114,11 +114,13 @@ export interface TelemetrySample {
 export interface LatestTelemetryResponse {
   sample: TelemetrySample
   runtime_hours: number | null
+  estimated_charge_minutes?: number | null
 }
 
 export interface PollResponse {
   sample: TelemetrySample
   runtime_hours: number | null
+  estimated_charge_minutes?: number | null
   events: DeviceEvent[]
 }
 

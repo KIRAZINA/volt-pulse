@@ -621,6 +621,30 @@ def test_format_status_message_online_charging_and_unknown_states() -> None:
     assert format_status_message(None, "en") == "No telemetry data is available yet."
 
 
+def test_status_localizes_charge_eta_and_omits_it_when_full() -> None:
+    charging = StatusSnapshot(
+        device_name="Test Inverter",
+        battery_voltage=13.0,
+        battery_current=29.0,
+        soc_percent=50.0,
+        estimated_charge_minutes=174.0,
+    )
+    assert "~2h 54m to full" in format_status_message(charging, "en")
+    assert "~2 год 54 хв до 100%" in format_status_message(charging, "uk")
+
+    full = StatusSnapshot(
+        device_name="Test Inverter",
+        battery_voltage=13.0,
+        battery_current=2.0,
+        soc_percent=99.5,
+        estimated_charge_minutes=174.0,
+    )
+    assert "Fully charged" in format_status_message(full, "en")
+    assert "повністю заряджена" in format_status_message(full, "uk")
+    assert "174" not in format_status_message(full, "en")
+    assert "to full" not in format_status_message(full, "en")
+
+
 async def test_mute_command_sets_shows_and_clears_quiet_mode() -> None:
     now = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
     notifier = _FakeNotifier()

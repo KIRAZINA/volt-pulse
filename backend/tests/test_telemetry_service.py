@@ -893,3 +893,23 @@ async def test_poll_device_dispatches_events_with_notifier() -> None:
     assert second.succeeded is True
     assert [event.event_type for event in second.events] == ["grid_lost"]
     assert notifier.events == [("Test Inverter", "grid_lost")]
+
+
+async def test_status_snapshot_includes_charge_eta(
+    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = FakeDatabase()
+    session = db.new_session()
+    device = await _create_device(session)
+    result = await TelemetryService().ingest_snapshot(
+        session, device, _make_snapshot(timestamp=BASE_TIME, current=10.0)
+    )
+    monkeypatch.setattr(main, "async_session_factory", db.session_factory)
+    status = await main._make_status_getter(app)()
+
+    assert status is not None
+    assert status.runtime_hours is None
+    assert status.soc_percent == pytest.approx(result.soc_state.soc_percent)
+    assert status.estimated_charge_minutes == pytest.approx(
+        (100.0 * (1.0 - result.soc_state.soc_percent / 100.0) / (10.0 * 0.85)) * 60.0
+    )

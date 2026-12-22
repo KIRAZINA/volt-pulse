@@ -4,7 +4,6 @@ import {
   Gauge,
   Minus,
   Plug,
-  Timer,
   TrendingDown,
   TrendingUp,
   Zap,
@@ -14,20 +13,22 @@ import type { LatestTelemetryResponse } from '../api/types'
 import {
   currentDirection,
   formatNumber,
-  formatRuntime,
   formatSigned,
   formatTimestamp,
   modeLabel,
   socMethodLabel,
   socTone,
 } from '../lib/format'
+import type { AlertLocale } from '../lib/locale'
+import { RuntimeCard } from './RuntimeCard'
 
 interface KpiGridProps {
   latest: LatestTelemetryResponse
+  locale: AlertLocale
 }
 
-export function KpiGrid({ latest }: KpiGridProps) {
-  const { sample, runtime_hours: runtimeHours } = latest
+export function KpiGrid({ latest, locale }: KpiGridProps) {
+  const { sample } = latest
   const calcSoc = sample.calc_soc
   const rawSoc = sample.raw_soc
   const tone = socTone(calcSoc)
@@ -110,34 +111,7 @@ export function KpiGrid({ latest }: KpiGridProps) {
         </div>
       </article>
 
-      <article className="kpi-card">
-        <header className="kpi-head">
-          <div className="kpi-label-group">
-            <span className="kpi-icon tone-sky" aria-hidden="true">
-              <Timer size={17} />
-            </span>
-            <span className="kpi-label">Estimated Runtime</span>
-          </div>
-        </header>
-        <div className="kpi-value-row kpi-runtime-row">
-          <span className={runtimeHours === null ? 'kpi-value kpi-value-text' : 'kpi-value'}>
-            {formatRuntime(runtimeHours)}
-          </span>
-        </div>
-        <div className="kpi-foot">
-          {runtimeHours !== null ? (
-            <span>Until reserve at current discharge load</span>
-          ) : (
-            <span>
-              {direction === 'charging'
-                ? 'Battery is charging — runtime unavailable'
-                : direction === 'discharging'
-                  ? 'Load too small for a meaningful estimate'
-                  : 'No active discharge load'}
-            </span>
-          )}
-        </div>
-      </article>
+      <RuntimeCard latest={latest} locale={locale} />
 
       <article className="kpi-card kpi-wide">
         <header className="kpi-head">

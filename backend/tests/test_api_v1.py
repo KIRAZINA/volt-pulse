@@ -491,6 +491,23 @@ async def test_latest_telemetry_returns_sample_and_runtime_hours(
     assert body["sample"]["raw_payload"] == {"seed": 1}
     # Default AGM 12 V, 100 Ah, 50% at -10 A -> 5 hours.
     assert body["runtime_hours"] == pytest.approx(5.0)
+    assert body["estimated_charge_minutes"] is None
+
+
+async def test_latest_telemetry_returns_charge_eta(
+    client: AsyncClient, fake_db: FakeDatabase
+) -> None:
+    device = await _create_device(client, external_device_id="latest-charging")
+    device_id = UUID(str(device["id"]))
+    _seed_sample(
+        fake_db, sample_id=1, device_id=device_id, timestamp=BASE_TIME, current=10.0, calc_soc=50.0
+    )
+    response = await client.get(f"/api/v1/devices/{device_id}/telemetry/latest")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["runtime_hours"] is None
+    # The default AGM profile is 100 Ah with 85% charge efficiency.
+    assert body["estimated_charge_minutes"] == pytest.approx(50.0 / 8.5 * 60.0)
 
 
 async def test_telemetry_history_filtering_ordering_and_limits(

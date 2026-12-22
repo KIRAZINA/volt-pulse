@@ -504,7 +504,11 @@ export default function App() {
     try {
       const result = await pollDevice(deviceId)
       if (selectedIdRef.current === deviceId) {
-        setLatest({ sample: result.sample, runtime_hours: result.runtime_hours })
+        setLatest({
+          sample: result.sample,
+          runtime_hours: result.runtime_hours,
+          estimated_charge_minutes: result.estimated_charge_minutes,
+        })
         setNoTelemetry(false)
         setLatestError(null)
         const newEvents = result.events.length
@@ -895,7 +899,7 @@ export default function App() {
           </div>
         ) : null}
 
-        <KpiGrid latest={latest} />
+        <KpiGrid latest={latest} locale={alertLocale} />
 
         <TelemetryCharts
           history={history}

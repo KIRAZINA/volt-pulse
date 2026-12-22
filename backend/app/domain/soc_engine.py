@@ -21,6 +21,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import pairwise
+from math import isfinite
 from typing import Literal
 
 from app.domain.telemetry import (
@@ -35,6 +36,10 @@ SoCMethod = Literal["ocv_init", "coulomb", "full_calibration", "manual_calibrati
 DEFAULT_CAPACITY_AH = 100.0
 DEFAULT_MAX_GAP_SECONDS = 1800.0
 RUNTIME_IDLE_CURRENT_THRESHOLD_AMPS = -0.05
+# Ignore small positive currents and stop estimating near full charge.
+MIN_CHARGE_CURRENT_AMPS = 1.0
+FULL_CHARGE_SOC_THRESHOLD = 99.5
+MAX_CHARGE_ESTIMATE_MINUTES = 7 * 24 * 60
 ACTIVE_CHARGE_OCV_CAP = 95.0
 
 _SOC_METHODS: frozenset[str] = frozenset(
@@ -420,6 +425,36 @@ class SoCEngine:
             return None
         usable_ah = profile.capacity_ah * (usable_soc / 100.0)
         return usable_ah / abs(current_amps)
+
+    @staticmethod
+    def estimate_charge_minutes(
+        soc_percent: float | None,
+        current_amps: float,
+        profile: ResolvedBatteryProfile,
+    ) -> float | None:
+        """Estimate time to full at the current charge rate, up to seven days.
+
+        Positive current of at least 1 A indicates active charging. The estimate
+        assumes constant current and applies the profile's charge efficiency.
+        """
+        if soc_percent is None or not all(
+            isfinite(value)
+            for value in (soc_percent, current_amps, profile.capacity_ah, profile.charge_efficiency)
+        ):
+            return None
+        if (
+            not 0.0 <= soc_percent < FULL_CHARGE_SOC_THRESHOLD
+            or current_amps < MIN_CHARGE_CURRENT_AMPS
+            or profile.capacity_ah <= 0.0
+            or not 0.0 < profile.charge_efficiency <= 1.0
+        ):
+            return None
+        remaining_ah = profile.capacity_ah * max(0.0, 1.0 - soc_percent / 100.0)
+        effective_amps = current_amps * profile.charge_efficiency
+        minutes = (remaining_ah / effective_amps) * 60.0
+        if not isfinite(minutes) or not 0.0 < minutes <= MAX_CHARGE_ESTIMATE_MINUTES:
+            return None
+        return minutes
 
     @staticmethod
     def _ocv_anchor(

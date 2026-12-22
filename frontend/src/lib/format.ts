@@ -4,6 +4,7 @@ import type {
   InverterMode,
   SoCMethod,
 } from '../api/types'
+import type { AlertLocale } from './locale'
 
 const numberFormatterCache = new Map<number, Intl.NumberFormat>()
 
@@ -60,6 +61,18 @@ export function formatRuntime(hours: number | null | undefined): string {
     return `${wholeHours}h`
   }
   return `${wholeHours}h ${minutes}m`
+}
+
+export function formatDurationMinutes(minutes: number, locale: AlertLocale): string {
+  if (locale === 'en') {
+    return formatRuntime(minutes / 60)
+  }
+  const total = minutes > 0 ? Math.max(1, Math.round(minutes)) : 0
+  const hours = Math.floor(total / 60)
+  const remainder = total % 60
+  if (hours === 0) return `${remainder} хв`
+  if (remainder === 0) return `${hours} год`
+  return `${hours} год ${remainder} хв`
 }
 
 export function parseTimestamp(value: string): Date | null {
