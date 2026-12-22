@@ -409,9 +409,11 @@ curl -X POST http://127.0.0.1:8000/api/v1/devices \
 - `POST /poll` returns `502` if the registered provider fails to authenticate or fetch telemetry; persistence errors propagate as server errors and the request transaction rolls back.
 - Event types emitted by the ingestion service when compared with the previous sample:
   - `grid_lost` (`warning`): mode transitions from `grid`/`bypass` to `battery`
-  - `grid_restored` (`info`): mode transitions from `battery` to `grid`/`bypass`
+  - `grid_restored` (`info`): mode transitions from `battery` to `grid`/`bypass`; metadata includes the outage duration (from the preceding `grid_lost` event/timestamp) and current `calc_soc`
   - `soc_calibrated` (`info`): SoC method becomes `full_calibration` when it was not already
-  - `low_battery` (`critical`): `calc_soc <= LOW_BATTERY_SOC_THRESHOLD` after being above it (or on the first sample when already low)
+  - `low_battery`: fires once per configured `ALERT_SOC_THRESHOLDS` threshold (default `30,20`) with `ALERT_SOC_HYSTERESIS_PCT` (default `5.0`) recovery hysteresis. Each threshold re-arms only after SoC recovers to at least `threshold + hysteresis`; the lowest threshold is `critical`, while higher thresholds are `warning`. Existing `LOW_BATTERY_SOC_THRESHOLD` remains a backwards-compatible service-level default.
+  - `telemetry_stale` (`warning`) / `telemetry_recovered` (`info`): emitted by the telemetry watchdog when no new sample arrives within `TELEMETRY_STALE_SECONDS` (default `900`), and once when samples resume. Stale alerts do not repeat while the device remains silent.
+  - `high_discharge` (`warning`): optional alert when battery discharge current exceeds `ALERT_HIGH_DISCHARGE_AMPS` for at least `ALERT_HIGH_DISCHARGE_SECONDS`. Disabled by default (`0`); after firing it re-arms only once discharge drops below the threshold with a 5 A hysteresis.
 
 ### Telemetry ingestion service
 
@@ -422,7 +424,7 @@ curl -X POST http://127.0.0.1:8000/api/v1/devices \
 
 ### Optional background poller
 
-Set `POLLING_ENABLED=true` to start `BackgroundPoller` from the FastAPI lifespan. It runs as a single `asyncio.Task` that polls every `is_active=True` device every `POLL_INTERVAL_SECONDS` (minimum `5`), using each device's registered provider and a separate database session per device. For `"smartess"` devices it forwards the backend's SmartESS credentials; provider or database errors are logged as structured warnings (per device) and do not stop the loop or skip remaining devices, so a missing vendor credential never blocks mock devices. Shutdown cancels and awaits the task cleanly before disposing the database engine. The local default is `false`; Docker Compose defaults it to `true` so a `docker compose up -d --build` stack continuously polls registered devices.
+Set `POLLING_ENABLED=true` to start `BackgroundPoller` from the FastAPI lifespan. It runs as a single `asyncio.Task` that polls every `is_active=True` device every `POLL_INTERVAL_SECONDS` (minimum `5`), using each device's registered provider and a separate database session per device. For `"smartess"` devices it forwards the backend's SmartESS credentials; provider or database errors are logged as structured warnings (per device) and do not stop the loop or skip remaining devices, so a missing vendor credential never blocks mock devices. After both successful and failed polls each device is checked by the telemetry watchdog (`TELEMETRY_STALE_SECONDS`), which emits at most one `telemetry_stale` event until samples resume and then a single `telemetry_recovered` event. Shutdown cancels and awaits the task cleanly before disposing the database engine. The local default is `false`; Docker Compose defaults it to `true` so a `docker compose up -d --build` stack continuously polls registered devices.
 
 ## SmartESS provider and reconnaissance probe
 
@@ -583,8 +585,13 @@ Settings are loaded by `pydantic-settings` from process environment variables, t
 | `DB_ECHO` | `false` | Optional SQLAlchemy SQL echo toggle |
 | `POLLING_ENABLED` | `false` (Compose: `true`) | Start the background poller in the FastAPI lifespan when `true` |
 | `POLL_INTERVAL_SECONDS` | `60` | Poll interval in seconds; must be `>= 5` |
-| `LOW_BATTERY_SOC_THRESHOLD` | `20.0` | SoC threshold percentage (`0..100`) for `low_battery` events |
+| `LOW_BATTERY_SOC_THRESHOLD` | `20.0` | Legacy single SoC threshold percentage (`0..100`) for service-level defaults; app alerts use `ALERT_SOC_THRESHOLDS` |
 | `MAX_SOC_GAP_SECONDS` | `1800` | Gap longer than this re-anchors SoC from OCV instead of Coulomb counting |
+| `TELEMETRY_STALE_SECONDS` | `900` | Emit one `telemetry_stale` alert after this many seconds without a new sample; `0` disables the watchdog |
+| `ALERT_SOC_THRESHOLDS` | `30,20` | Comma-separated SoC alert thresholds. The lowest is critical; each fires once until SoC recovers above `threshold + hysteresis` |
+| `ALERT_SOC_HYSTERESIS_PCT` | `5.0` | Recovery hysteresis in SoC percentage points before a threshold can fire again (`0..100`) |
+| `ALERT_HIGH_DISCHARGE_AMPS` | `0` | Optional sustained high-discharge threshold in amps; `0` disables the alert (for example `45.0`) |
+| `ALERT_HIGH_DISCHARGE_SECONDS` | `180` | Seconds discharge must remain above `ALERT_HIGH_DISCHARGE_AMPS` before alerting |
 | `SMARTESS_BASE_URL` | `https://web.dessmonitor.com/public/` | SmartESS / DessMonitor API base URL; trailing slash normalized |
 | `SMARTESS_AUTH_URL` | `https://api.valueclouds.com/ppr/web/dis/account/pub/authSource` | Signed JSON login endpoint for the modern web-portal flow |
 | `SMARTESS_USERNAME` | _(blank)_ | SmartESS account username/email. Not exposed to the frontend |
@@ -598,10 +605,10 @@ Settings are loaded by `pydantic-settings` from process environment variables, t
 | `TELEGRAM_ALERTS_ENABLED` | `false` | Master switch for Telegram event alerts |
 | `TELEGRAM_BOT_TOKEN` | _(blank)_ | Bot token from @BotFather (stored as `SecretStr`; never logged) |
 | `TELEGRAM_CHAT_ID` | _(blank)_ | Target chat/channel id for alerts |
-| `TELEGRAM_ENABLED_EVENTS` | `grid_lost,grid_restored,low_battery,soc_calibrated` | Comma-separated event types that trigger alerts; whitespace trimmed, blanks ignored |
+| `TELEGRAM_ENABLED_EVENTS` | `grid_lost,grid_restored,low_battery,soc_calibrated,telemetry_stale,telemetry_recovered,high_discharge` | Comma-separated event types that trigger alerts; whitespace trimmed, blanks ignored |
 | `TELEGRAM_TIMEOUT_SECONDS` | `10` | Explicit `httpx` timeout for Telegram requests; must be `> 0` |
 | `TELEGRAM_ALERT_LOCALE` | `en` | Alert/chart locale (`en` or `uk`); unsupported values fall back to `en` |
-| `TELEGRAM_BOT_COMMANDS_ENABLED` | `false` (Render: `true`) | Enable Telegram bot command polling (`/today`, `/charts`, `/status`, `/help`) |
+| `TELEGRAM_BOT_COMMANDS_ENABLED` | `false` (Render: `true`) | Enable Telegram bot command polling (`/status`, `/today`, `/yesterday`, `/charts`, `/mute`, `/help`) |
 | `TELEGRAM_BOT_POLL_INTERVAL_SECONDS` | `5` | Delay between Telegram bot `getUpdates` poll cycles; must be `> 0` |
 
 All SmartESS values are optional: leaving them blank keeps mock devices fully functional, while a `smartess` poll fails cleanly with a clear "credentials are not configured" error. Compose passes these variables from the root `.env` into the backend container and always overrides `DATABASE_URL` to point at the `postgres` service.
@@ -610,7 +617,7 @@ Logs are emitted as single-line JSON with UTC timestamps, level, logger, message
 
 ### Telegram alerts
 
-Optional Telegram notifications are sent whenever `TelemetryService` emits an enabled `DeviceEvent` (`grid_lost`, `grid_restored`, `low_battery`, `soc_calibrated`). Setup:
+Optional Telegram notifications are sent whenever `TelemetryService` emits an enabled `DeviceEvent` (`grid_lost`, `grid_restored`, `low_battery`, `soc_calibrated`, `telemetry_stale`, `telemetry_recovered`, `high_discharge`). Setup:
 
 1. Create a bot with [@BotFather](https://t.me/BotFather) and copy its token.
 2. Find the target chat id (for a private chat, message the bot and read `getUpdates`; for a group/channel, add the bot and use the negative chat id).
@@ -620,7 +627,7 @@ Optional Telegram notifications are sent whenever `TelemetryService` emits an en
    TELEGRAM_ALERTS_ENABLED=true
    TELEGRAM_BOT_TOKEN=<your-bot-token>
    TELEGRAM_CHAT_ID=<your-chat-id>
-   TELEGRAM_ENABLED_EVENTS=grid_lost,grid_restored,low_battery,soc_calibrated
+   TELEGRAM_ENABLED_EVENTS=grid_lost,grid_restored,low_battery,soc_calibrated,telemetry_stale,telemetry_recovered,high_discharge
    TELEGRAM_TIMEOUT_SECONDS=10
    TELEGRAM_ALERT_LOCALE=en
    ```
@@ -633,7 +640,11 @@ Optional Telegram notifications are sent whenever `TelemetryService` emits an en
 
    Returns `200 {"sent": true, "channel": "telegram"}` on success, `400` when alerting is disabled or missing the token/chat id, and `502` with a token-free detail when Telegram rejects the request.
 
-Messages are plain text (no Markdown parsing) with a severity tag, event label, device name, UTC timestamp, and the event message. Alerting is strictly best-effort: a disabled, misconfigured, slow, or failing Telegram endpoint logs a structured warning and returns `False`, and never interrupts telemetry ingestion, `POST /poll`, or the background poller. Bot tokens are held in `SecretStr`, never logged, and the `httpx`/`httpcore` loggers stay pinned at `WARNING` so the token embedded in the Bot API URL cannot leak into logs.
+Messages are plain text (no Markdown parsing) with a severity tag, event label, device name, UTC timestamp, and the event message. `grid_restored` messages include the outage duration and current battery SoC; `telemetry_stale` reports how long telemetry has been missing; `high_discharge` reports the sustained discharge current and duration.
+
+Smart alert state (per-device SoC threshold hysteresis, high-discharge timers, and stale/recovered edges) is encapsulated in `app/services/alerts.py`. It is process-local and best-effort: `DeviceEvent` rows remain the database source of truth, and a process restart simply re-arms edge detection. Quiet-mode `/mute` state is also in-memory and shared between the notifier and bot poller; it resets on restart. While muted, non-critical alerts (including `telemetry_stale`, `high_discharge`, `grid_restored`, and upper SoC thresholds) are suppressed, but critical alerts such as the lowest SoC threshold are still delivered.
+
+Alerting is strictly best-effort: a disabled, misconfigured, slow, or failing Telegram endpoint logs a structured warning and returns `False`, and never interrupts telemetry ingestion, `POST /poll`, or the background poller. Bot tokens are held in `SecretStr`, never logged, and the `httpx`/`httpcore` loggers stay pinned at `WARNING` so the token embedded in the Bot API URL cannot leak into logs.
 
 #### Daily chart delivery and bot commands
 
@@ -652,7 +663,16 @@ TELEGRAM_BOT_COMMANDS_ENABLED=true
 TELEGRAM_BOT_POLL_INTERVAL_SECONDS=5
 ```
 
-The bot answers **only** messages from the configured `TELEGRAM_CHAT_ID`; every other chat is ignored. Supported commands: `/today`, `/charts`, `/status` (send today's chart and summary) and `/help` (command list, localized in `en`/`uk`).
+The bot answers **only** messages and inline-button callbacks from the configured `TELEGRAM_CHAT_ID`; every other chat or callback is ignored silently. On startup it registers its command list once via Telegram `setMyCommands` (localized for `TELEGRAM_ALERT_LOCALE`; a failure is logged and is non-fatal). Commands and buttons are localized in `en`/`uk`:
+
+- `/status` — grid state (`ONLINE`/`OFFLINE`/`UNKNOWN`), how long the current state has lasted, battery voltage/current/power/SoC, and estimated runtime while discharging (or charging/idle status). Includes **Refresh** (`status:refresh`) and **Today's Chart** (`charts:<today_kyiv>`) buttons.
+- `/today` — today's chart and summary in `Europe/Kyiv`.
+- `/yesterday` — yesterday's text summary in `Europe/Kyiv`.
+- `/charts [YYYY-MM-DD]` — chart for a specific Kyiv-local date (default today). Invalid dates return a localized error; future dates are rejected. Chart messages include **← Prev day**, **Refresh**, and **Next day →** buttons, with future navigation guarded server-side and reported through `answerCallbackQuery`.
+- `/mute [2h|30m|8h|off]` — mute non-critical alerts for a duration, unmute, or show current mute status. Commands still respond while muted; the lowest SoC threshold remains critical and bypasses mute.
+- `/help` — command list.
+
+The bot advances its update offset one update at a time only after handling succeeds, keeps exponential backoff with Telegram `retry_after` support, and logs `409 Conflict` without crashing.
 
 ## Domain and provider design
 

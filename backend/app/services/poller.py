@@ -133,7 +133,25 @@ class BackgroundPoller:
                             "error": poll_result.error,
                         },
                     )
+                    watchdog_events = await self._service.check_telemetry_watchdog(
+                        session,
+                        device,
+                    )
+                    if watchdog_events:
+                        await session.commit()
+                        logger.info(
+                            "Telemetry watchdog emitted stale alert",
+                            extra={
+                                "event": "poller.telemetry_stale",
+                                "device_id": str(device_id),
+                                "events": len(watchdog_events),
+                            },
+                        )
                     return
+                watchdog_events = await self._service.check_telemetry_watchdog(
+                    session,
+                    device,
+                )
                 await session.commit()
                 logger.info(
                     "Device polled",
@@ -144,7 +162,7 @@ class BackgroundPoller:
                         "sample_id": (
                             poll_result.sample.id if poll_result.sample is not None else None
                         ),
-                        "events": len(poll_result.events),
+                        "events": len(poll_result.events) + len(watchdog_events),
                     },
                 )
             except asyncio.CancelledError:

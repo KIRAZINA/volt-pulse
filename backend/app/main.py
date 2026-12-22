@@ -4,25 +4,29 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from typing import Literal
+from datetime import date
+from typing import Any, Literal
 
 from fastapi import FastAPI, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.api.v1 import router as api_v1_router
 from app.core.auth import ApiTokenMiddleware
 from app.core.config import Settings, get_settings
 from app.core.db import async_session_factory, dispose_engine
 from app.core.logging import configure_logging, get_logger
-from app.db.models import Device
+from app.db.models import Device, TelemetrySample
 from app.providers.registry import build_default_registry
-from app.services.daily_delivery import deliver_daily_chart
+from app.services.alerts import AlertState, MuteState
+from app.services.daily_delivery import deliver_daily_chart, deliver_daily_summary
 from app.services.notifications import build_telegram_notifier
 from app.services.poller import BackgroundPoller
-from app.services.telegram_bot import TelegramBotCommandPoller
-from app.services.telemetry import TelemetryService
+from app.services.telegram_bot import StatusSnapshot, TelegramBotCommandPoller
+from app.services.telemetry import TelemetryService, estimate_runtime_for_sample
 
 logger = get_logger(__name__)
 
@@ -74,6 +78,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             chat_id=settings.telegram_chat_id,
             settings=settings,
             send_daily_chart=app.state.send_daily_chart,
+            send_daily_summary=getattr(app.state, "send_daily_summary", None),
+            get_status=getattr(app.state, "get_status", None),
+            mute_state=getattr(app.state, "mute_state", None),
             interval_seconds=float(settings.telegram_bot_poll_interval_seconds),
         )
         bot_poller.start()
@@ -91,34 +98,154 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         logger.info("volt-pulse API stopped", extra={"event": "app.shutdown"})
 
 
-def _make_daily_chart_sender(app: FastAPI) -> Callable[[str], Awaitable[bool]]:
-    """Build the callback the Telegram bot uses to send today's chart.
+async def _load_first_active_device(session: AsyncSession) -> Device | None:
+    """Return the oldest active device with its battery profile eager-loaded."""
+    result = await session.execute(
+        select(Device)
+        .options(selectinload(Device.battery_profile))
+        .where(Device.is_active.is_(True))
+        .order_by(Device.created_at.asc(), Device.id.asc())
+    )
+    return result.scalars().first()
+
+
+def _make_daily_chart_sender(app: FastAPI) -> Callable[..., Awaitable[bool]]:
+    """Build the callback the Telegram bot uses to send a daily chart.
 
     Opens its own database session and targets the first active device, so the
     bot can answer commands without a request context.
     """
 
-    async def send_daily_chart(locale: str | None = None) -> bool:
+    async def send_daily_chart(
+        locale: str | None = None,
+        *,
+        day: date | None = None,
+        reply_markup: dict[str, Any] | None = None,
+    ) -> bool:
         notifier = getattr(app.state, "notifier", None)
         if notifier is None:
             return False
         async with async_session_factory() as session:
-            result = await session.execute(
-                select(Device).where(Device.is_active.is_(True)).order_by(Device.created_at.asc())
-            )
-            device = result.scalars().first()
+            device = await _load_first_active_device(session)
             if device is None:
                 return False
             _, _, sent = await deliver_daily_chart(
                 session,
                 device.id,
                 notifier,
+                day=day,
+                tz_name="Europe/Kyiv",
+                locale=locale,
+                reply_markup=reply_markup,
+            )
+            return sent
+
+    return send_daily_chart
+
+
+def _make_daily_summary_sender(app: FastAPI) -> Callable[..., Awaitable[bool]]:
+    """Build the callback used by ``/yesterday`` to send a text summary."""
+
+    async def send_daily_summary(
+        locale: str | None = None,
+        *,
+        day: date | None = None,
+    ) -> bool:
+        notifier = getattr(app.state, "notifier", None)
+        if notifier is None:
+            return False
+        async with async_session_factory() as session:
+            device = await _load_first_active_device(session)
+            if device is None:
+                return False
+            _, sent = await deliver_daily_summary(
+                session,
+                device.id,
+                notifier,
+                day=day,
                 tz_name="Europe/Kyiv",
                 locale=locale,
             )
             return sent
 
-    return send_daily_chart
+    return send_daily_summary
+
+
+def _make_status_getter(app: FastAPI) -> Callable[[], Awaitable[StatusSnapshot | None]]:
+    """Build the callback used by ``/status`` to read the latest device state."""
+
+    async def get_status() -> StatusSnapshot | None:
+        async with async_session_factory() as session:
+            device = await _load_first_active_device(session)
+            if device is None:
+                return None
+            sample_result = await session.execute(
+                select(TelemetrySample)
+                .where(TelemetrySample.device_id == device.id)
+                .order_by(TelemetrySample.timestamp.desc(), TelemetrySample.id.desc())
+                .limit(1)
+            )
+            sample = sample_result.scalars().first()
+            if sample is None:
+                return StatusSnapshot(device_name=device.name)
+
+            mode = str(sample.mode).strip().lower()
+            if mode == "battery":
+                grid_state, modes = "offline", ("battery",)
+            elif mode in {"grid", "bypass"}:
+                grid_state, modes = "online", ("grid", "bypass")
+            else:
+                grid_state, modes = "unknown", ()
+
+            grid_state_since = None
+            if modes:
+                # The first reading in the current run also covers devices that
+                # were already online or offline when monitoring began.
+                previous_result = await session.execute(
+                    select(TelemetrySample.timestamp)
+                    .where(
+                        TelemetrySample.device_id == device.id,
+                        *(TelemetrySample.mode != value for value in modes),
+                    )
+                    .order_by(TelemetrySample.timestamp.desc(), TelemetrySample.id.desc())
+                    .limit(1)
+                )
+                previous_timestamp = previous_result.scalars().first()
+                if previous_timestamp is None:
+                    since_query = select(TelemetrySample.timestamp).where(
+                        TelemetrySample.device_id == device.id
+                    )
+                elif previous_timestamp == sample.timestamp:
+                    since_query = None
+                    grid_state_since = sample.timestamp
+                else:
+                    since_query = select(TelemetrySample.timestamp).where(
+                        TelemetrySample.device_id == device.id,
+                        TelemetrySample.timestamp > previous_timestamp,
+                    )
+                if since_query is not None:
+                    since_result = await session.execute(
+                        since_query.order_by(TelemetrySample.timestamp.asc()).limit(1)
+                    )
+                    grid_state_since = since_result.scalars().first() or sample.timestamp
+
+            runtime_hours = estimate_runtime_for_sample(sample, device.battery_profile)
+            return StatusSnapshot(
+                device_name=device.name,
+                grid_state=grid_state,
+                grid_state_since=grid_state_since,
+                mode=mode,
+                battery_voltage=float(sample.battery_voltage),
+                battery_current=float(sample.battery_current),
+                battery_power=(
+                    float(sample.battery_power) if sample.battery_power is not None else None
+                ),
+                soc_percent=float(sample.calc_soc) if sample.calc_soc is not None else None,
+                runtime_hours=runtime_hours,
+                sample_timestamp=sample.timestamp,
+            )
+
+    return get_status
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -143,11 +270,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     application.state.settings = resolved_settings
     application.state.registry = build_default_registry(resolved_settings)
-    application.state.notifier = build_telegram_notifier(resolved_settings)
-    application.state.telemetry_service = TelemetryService.from_settings(resolved_settings)
+    mute_state = MuteState()
+    alert_state = AlertState()
+    notifier = build_telegram_notifier(resolved_settings, mute_state=mute_state)
+    application.state.mute_state = mute_state
+    application.state.alert_state = alert_state
+    application.state.notifier = notifier
+    application.state.telemetry_service = TelemetryService.from_settings(
+        resolved_settings,
+        notifier=notifier,
+        alert_state=alert_state,
+    )
     application.state.poller = None
     application.state.bot_poller = None
     application.state.send_daily_chart = _make_daily_chart_sender(application)
+    application.state.send_daily_summary = _make_daily_summary_sender(application)
+    application.state.get_status = _make_status_getter(application)
 
     # Add auth before CORS so CORS stays outermost and 401 responses still get
     # CORS headers (and OPTIONS preflights are answered without a token).

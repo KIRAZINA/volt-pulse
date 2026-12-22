@@ -5,7 +5,9 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from fastapi import FastAPI
 
+from app import main
 from app.db.models import BatteryProfile as BatteryProfileModel
 from app.db.models import Device, DeviceEvent
 from app.domain.telemetry import InverterMode, TelemetrySnapshot
@@ -184,6 +186,10 @@ async def test_grid_transitions_emit_once_and_do_not_spam() -> None:
     )
     assert [event.event_type for event in grid_restored.events] == ["grid_restored"]
     assert grid_restored.events[0].severity == "info"
+    metadata = grid_restored.events[0].metadata_json
+    assert metadata is not None
+    assert metadata["outage_seconds"] == pytest.approx(120.0)
+    assert metadata["calc_soc"] == pytest.approx(grid_restored.sample.calc_soc)
 
     repeated_grid = await service.ingest_snapshot(
         session,
@@ -380,6 +386,312 @@ async def test_low_battery_event_emits_on_crossing_and_does_not_spam() -> None:
 
     low_events = [event for event in db.state.device_events if event.event_type == "low_battery"]
     assert len(low_events) == 2
+
+
+async def test_soc_threshold_hysteresis_events_and_rearm() -> None:
+    db = FakeDatabase()
+    session = db.new_session()
+    device = await _create_device(session, chemistry="agm", nominal_voltage=12)
+    service = TelemetryService(
+        alert_soc_thresholds=(30.0, 20.0),
+        alert_soc_hysteresis_pct=5.0,
+    )
+
+    async def ingest_v(voltage: float, minutes: int) -> list[str]:
+        result = await service.ingest_snapshot(
+            session,
+            device,
+            _make_snapshot(
+                timestamp=BASE_TIME + timedelta(minutes=minutes),
+                voltage=voltage,
+                current=0.0,
+                mode=InverterMode.GRID,
+            ),
+        )
+        return [event.event_type for event in result.events]
+
+    assert await ingest_v(12.45, 0) == []
+    # OCV 11.78 V is ~28.7% SoC: crosses the upper 30% warning threshold.
+    assert await ingest_v(11.78, 31) == ["low_battery"]
+    upper = db.state.device_events[-1]
+    assert upper.severity == "warning"
+    assert upper.metadata_json is not None
+    assert upper.metadata_json["threshold"] == pytest.approx(30.0)
+
+    # 24.7% is between thresholds and must not repeat the 30% alert.
+    assert await ingest_v(11.72, 62) == []
+    # 33.3% is recovered but below 30% + 5% hysteresis, so it stays armed.
+    assert await ingest_v(11.85, 93) == []
+    assert await ingest_v(11.72, 124) == []
+    # 45% clears the hysteresis band and re-arms the 30% threshold.
+    assert await ingest_v(12.0, 155) == []
+    # Dropping again re-fires the upper warning threshold.
+    assert await ingest_v(11.72, 186) == ["low_battery"]
+    assert db.state.device_events[-1].metadata_json is not None
+    assert db.state.device_events[-1].metadata_json["threshold"] == pytest.approx(30.0)
+    # Crossing the lowest threshold fires once as a critical alert.
+    assert await ingest_v(11.6, 217) == ["low_battery"]
+    critical = db.state.device_events[-1]
+    assert critical.severity == "critical"
+    assert critical.metadata_json is not None
+    assert critical.metadata_json["threshold"] == pytest.approx(20.0)
+    assert await ingest_v(11.6, 248) == []
+
+
+async def test_high_discharge_alert_requires_sustained_window_and_rearms() -> None:
+    db = FakeDatabase()
+    session = db.new_session()
+    device = await _create_device(session, chemistry="agm", nominal_voltage=12)
+    service = TelemetryService(
+        alert_high_discharge_amps=45.0,
+        alert_high_discharge_seconds=180.0,
+    )
+
+    async def ingest(current: float, seconds: int) -> list[str]:
+        result = await service.ingest_snapshot(
+            session,
+            device,
+            _make_snapshot(
+                timestamp=BASE_TIME + timedelta(seconds=seconds),
+                voltage=12.45,
+                current=current,
+                mode=InverterMode.BATTERY,
+            ),
+        )
+        return [event.event_type for event in result.events]
+
+    assert await ingest(-50.0, 0) == []
+    assert await ingest(-50.0, 60) == []
+    assert await ingest(-50.0, 120) == []
+    assert await ingest(-50.0, 180) == ["high_discharge"]
+    alert = db.state.device_events[-1]
+    assert alert.severity == "warning"
+    assert alert.metadata_json is not None
+    assert alert.metadata_json["discharge_amps"] == pytest.approx(50.0)
+    assert await ingest(-50.0, 240) == []
+
+    # Dropping into the hysteresis band (<= 40 A) re-arms the detector.
+    assert await ingest(-35.0, 300) == []
+    assert await ingest(-50.0, 360) == []
+    assert await ingest(-50.0, 420) == []
+    assert await ingest(-50.0, 540) == ["high_discharge"]
+
+
+async def test_high_discharge_is_disabled_by_default() -> None:
+    db = FakeDatabase()
+    session = db.new_session()
+    device = await _create_device(session, chemistry="agm", nominal_voltage=12)
+    service = TelemetryService()
+    assert service.alert_high_discharge_amps == 0.0
+
+    await service.ingest_snapshot(
+        session,
+        device,
+        _make_snapshot(
+            timestamp=BASE_TIME,
+            voltage=12.45,
+            current=-100.0,
+            mode=InverterMode.BATTERY,
+        ),
+    )
+    result = await service.ingest_snapshot(
+        session,
+        device,
+        _make_snapshot(
+            timestamp=BASE_TIME + timedelta(minutes=10),
+            voltage=12.45,
+            current=-100.0,
+            mode=InverterMode.BATTERY,
+        ),
+    )
+    assert [event.event_type for event in result.events] == []
+
+
+async def test_telemetry_watchdog_alerts_once_and_emits_recovery() -> None:
+    db = FakeDatabase()
+    session = db.new_session()
+    device = await _create_device(session, chemistry="agm", nominal_voltage=12)
+    notifier = _RecordingNotifier()
+    service = TelemetryService(
+        notifier=notifier,
+        telemetry_stale_seconds=900.0,
+        clock=lambda: BASE_TIME + timedelta(seconds=1300),
+    )
+
+    await service.ingest_snapshot(
+        session,
+        device,
+        _make_snapshot(
+            timestamp=BASE_TIME,
+            voltage=12.8,
+            current=0.0,
+            mode=InverterMode.GRID,
+        ),
+    )
+
+    assert (
+        await service.check_telemetry_watchdog(
+            session,
+            device,
+            now=BASE_TIME + timedelta(seconds=899),
+        )
+        == []
+    )
+    stale = await service.check_telemetry_watchdog(
+        session,
+        device,
+        now=BASE_TIME + timedelta(seconds=900),
+    )
+    assert [event.event_type for event in stale] == ["telemetry_stale"]
+    assert stale[0].severity == "warning"
+    assert stale[0].metadata_json is not None
+    assert stale[0].metadata_json["age_seconds"] == pytest.approx(900.0)
+
+    assert (
+        await service.check_telemetry_watchdog(
+            session,
+            device,
+            now=BASE_TIME + timedelta(seconds=1200),
+        )
+        == []
+    )
+    assert notifier.events == [("Test Inverter", "telemetry_stale")]
+
+    recovered = await service.ingest_snapshot(
+        session,
+        device,
+        _make_snapshot(
+            timestamp=BASE_TIME + timedelta(seconds=1300),
+            voltage=12.8,
+            current=0.0,
+            mode=InverterMode.GRID,
+        ),
+    )
+    assert [event.event_type for event in recovered.events] == ["telemetry_recovered"]
+    assert notifier.events == [
+        ("Test Inverter", "telemetry_stale"),
+        ("Test Inverter", "telemetry_recovered"),
+    ]
+    assert (
+        await service.check_telemetry_watchdog(
+            session,
+            device,
+            now=BASE_TIME + timedelta(seconds=1400),
+        )
+        == []
+    )
+
+    stale_again = await service.check_telemetry_watchdog(
+        session,
+        device,
+        now=BASE_TIME + timedelta(seconds=2200),
+    )
+    assert [event.event_type for event in stale_again] == ["telemetry_stale"]
+    assert (
+        await service.check_telemetry_watchdog(
+            session,
+            device,
+            now=BASE_TIME + timedelta(seconds=2300),
+        )
+        == []
+    )
+
+
+async def test_cached_telemetry_does_not_clear_watchdog_until_fresh_sample() -> None:
+    db = FakeDatabase()
+    session = db.new_session()
+    device = await _create_device(session)
+    now = BASE_TIME + timedelta(seconds=1200)
+    notifier = _RecordingNotifier()
+    service = TelemetryService(notifier=notifier, clock=lambda: now)
+
+    await service.ingest_snapshot(session, device, _make_snapshot(timestamp=BASE_TIME))
+    assert [
+        event.event_type for event in await service.check_telemetry_watchdog(session, device)
+    ] == ["telemetry_stale"]
+
+    for timestamp in (BASE_TIME, BASE_TIME + timedelta(seconds=100)):
+        result = await service.ingest_snapshot(session, device, _make_snapshot(timestamp=timestamp))
+        assert "telemetry_recovered" not in [event.event_type for event in result.events]
+        assert await service.check_telemetry_watchdog(session, device) == []
+
+    result = await service.ingest_snapshot(session, device, _make_snapshot(timestamp=now))
+    assert [event.event_type for event in result.events] == ["telemetry_recovered"]
+    assert notifier.events == [
+        ("Test Inverter", "telemetry_stale"),
+        ("Test Inverter", "telemetry_recovered"),
+    ]
+
+
+async def test_cached_readings_do_not_extend_high_discharge_window() -> None:
+    db = FakeDatabase()
+    session = db.new_session()
+    device = await _create_device(session)
+    now = BASE_TIME + timedelta(seconds=1200)
+    service = TelemetryService(
+        alert_high_discharge_amps=45.0,
+        alert_high_discharge_seconds=180.0,
+        clock=lambda: now,
+    )
+
+    def reading(timestamp: datetime) -> TelemetrySnapshot:
+        return _make_snapshot(timestamp=timestamp, current=-50.0, mode=InverterMode.BATTERY)
+
+    await service.ingest_snapshot(session, device, reading(BASE_TIME))
+    await service.check_telemetry_watchdog(session, device)
+    await service.ingest_snapshot(session, device, reading(BASE_TIME))
+    result = await service.ingest_snapshot(session, device, reading(now))
+    assert "high_discharge" not in [event.event_type for event in result.events]
+
+    result = await service.ingest_snapshot(session, device, reading(now + timedelta(seconds=180)))
+    assert [event.event_type for event in result.events] == ["high_discharge"]
+
+
+async def test_status_grid_duration_uses_start_of_current_run(
+    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = FakeDatabase()
+    session = db.new_session()
+    device = await _create_device(session)
+    service = TelemetryService()
+    monkeypatch.setattr(main, "async_session_factory", db.session_factory)
+    get_status = main._make_status_getter(app)
+
+    async def ingest(mode: InverterMode, seconds: int) -> None:
+        await service.ingest_snapshot(
+            session,
+            device,
+            _make_snapshot(timestamp=BASE_TIME + timedelta(seconds=seconds), mode=mode),
+        )
+
+    await ingest(InverterMode.GRID, 0)
+    await ingest(InverterMode.BYPASS, 60)
+    status = await get_status()
+    assert status is not None
+    assert (status.grid_state, status.grid_state_since) == ("online", BASE_TIME)
+
+    await ingest(InverterMode.BATTERY, 120)
+    await ingest(InverterMode.BATTERY, 180)
+    status = await get_status()
+    assert status is not None
+    assert (status.grid_state, status.grid_state_since) == (
+        "offline",
+        BASE_TIME + timedelta(seconds=120),
+    )
+
+    await ingest(InverterMode.UNKNOWN, 240)
+    status = await get_status()
+    assert status is not None
+    assert (status.grid_state, status.grid_state_since) == ("unknown", None)
+
+    await ingest(InverterMode.GRID, 300)
+    await ingest(InverterMode.BYPASS, 360)
+    status = await get_status()
+    assert status is not None
+    assert (status.grid_state, status.grid_state_since) == (
+        "online",
+        BASE_TIME + timedelta(seconds=300),
+    )
 
 
 async def test_gap_larger_than_max_gap_reanchors_from_ocv() -> None:

@@ -174,3 +174,28 @@ def test_invalid_interval_is_rejected() -> None:
             registry=build_default_registry(),
             interval_seconds=0.0,
         )
+
+
+async def test_poller_runs_watchdog_on_provider_failure_and_does_not_spam() -> None:
+    db = FakeDatabase()
+    await _register_device(
+        db,
+        external_device_id="unknown-provider-watchdog",
+        provider="does-not-exist",
+    )
+    future_now = datetime.now(UTC) + timedelta(hours=1)
+    service = TelemetryService(
+        telemetry_stale_seconds=900.0,
+        clock=lambda: future_now,
+    )
+    poller = BackgroundPoller(
+        session_factory=db.session_factory,  # type: ignore[arg-type]
+        registry=build_default_registry(),
+        interval_seconds=60.0,
+        service=service,
+    )
+
+    await poller.poll_once()
+    await poller.poll_once()
+
+    assert [event.event_type for event in db.state.device_events] == ["telemetry_stale"]

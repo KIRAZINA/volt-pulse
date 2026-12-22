@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
+from collections.abc import Awaitable, Callable
 from datetime import date
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
 from sqlalchemy import select
@@ -26,6 +28,41 @@ from app.services.notifications import EventNotifier, format_daily_caption
 logger = get_logger(__name__)
 
 DeliveryMode = Literal["photo", "text_fallback"]
+
+
+def _accepts_reply_markup(callback: Callable[..., Awaitable[bool]]) -> bool:
+    try:
+        parameters = inspect.signature(callback).parameters
+    except (TypeError, ValueError):
+        return False
+    parameter = parameters.get("reply_markup")
+    if parameter is not None:
+        return parameter.kind in (
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.KEYWORD_ONLY,
+        )
+    return any(item.kind == inspect.Parameter.VAR_KEYWORD for item in parameters.values())
+
+
+async def _send_photo(
+    notifier: EventNotifier,
+    png: bytes,
+    caption: str,
+    reply_markup: dict[str, Any] | None,
+) -> bool:
+    if reply_markup is not None and _accepts_reply_markup(notifier.send_photo):
+        return await notifier.send_photo(png, caption, reply_markup=reply_markup)
+    return await notifier.send_photo(png, caption)
+
+
+async def _send_text(
+    notifier: EventNotifier,
+    text: str,
+    reply_markup: dict[str, Any] | None = None,
+) -> bool:
+    if reply_markup is not None and _accepts_reply_markup(notifier.send_text):
+        return await notifier.send_text(text, reply_markup=reply_markup)
+    return await notifier.send_text(text)
 
 
 async def load_daily_report(
@@ -79,6 +116,7 @@ async def deliver_daily_chart(
     day: date | None = None,
     tz_name: str | None = "Europe/Kyiv",
     locale: str | None = None,
+    reply_markup: dict[str, Any] | None = None,
 ) -> tuple[DailyReport, DeliveryMode, bool]:
     """Render and send the daily chart, falling back to text on failure.
 
@@ -105,7 +143,7 @@ async def deliver_daily_chart(
     sent = False
     if png is not None:
         try:
-            sent = await notifier.send_photo(png, caption)
+            sent = await _send_photo(notifier, png, caption, reply_markup)
         except Exception as exc:
             logger.warning(
                 "Daily chart photo upload failed; falling back to text",
@@ -120,7 +158,7 @@ async def deliver_daily_chart(
         return report, "photo", True
 
     try:
-        sent = await notifier.send_text(caption)
+        sent = await _send_text(notifier, caption, reply_markup)
     except Exception as exc:
         logger.warning(
             "Daily chart text fallback failed",
@@ -131,3 +169,31 @@ async def deliver_daily_chart(
         )
         return report, "text_fallback", False
     return report, "text_fallback", sent
+
+
+async def deliver_daily_summary(
+    session: AsyncSession,
+    device_id: UUID,
+    notifier: EventNotifier,
+    *,
+    day: date | None = None,
+    tz_name: str | None = "Europe/Kyiv",
+    locale: str | None = None,
+) -> tuple[DailyReport, bool]:
+    """Send a text-only daily summary for one local day."""
+    resolved_tz = parse_timezone(tz_name)
+    target_day = day if day is not None else today_in(resolved_tz)
+    report = await load_daily_report(session, device_id, target_day, tz_name)
+    caption = format_daily_caption(report, locale)
+    try:
+        sent = await _send_text(notifier, caption)
+    except Exception as exc:
+        logger.warning(
+            "Daily summary text delivery failed",
+            extra={
+                "event": "notifications.daily_summary_text_failed",
+                "error_type": type(exc).__name__,
+            },
+        )
+        return report, False
+    return report, sent

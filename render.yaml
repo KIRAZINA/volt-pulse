@@ -48,3 +48,13 @@ services:
         value: uk
       - key: POLLING_ENABLED
         value: "true"
+      - key: TELEMETRY_STALE_SECONDS
+        value: "900"
+      - key: ALERT_SOC_THRESHOLDS
+        value: "30,20"
+      - key: ALERT_SOC_HYSTERESIS_PCT
+        value: "5.0"
+      - key: ALERT_HIGH_DISCHARGE_AMPS
+        value: "0"
+      - key: ALERT_HIGH_DISCHARGE_SECONDS
+        value: "180"

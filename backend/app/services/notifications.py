@@ -8,9 +8,10 @@ telemetry ingestion or polling.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from datetime import UTC
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 import httpx
 
@@ -19,6 +20,7 @@ from app.core.locale import DEFAULT_LOCALE, normalize_locale
 from app.core.logging import get_logger
 from app.db.models import Device, DeviceEvent
 from app.domain.daily import DailyReport
+from app.services.alerts import MuteState
 
 logger = get_logger(__name__)
 
@@ -26,7 +28,15 @@ TELEGRAM_API_BASE = "https://api.telegram.org"
 TELEGRAM_PHOTO_CAPTION_MAX = 1024
 TELEGRAM_MESSAGE_MAX = 4096
 DEFAULT_ENABLED_EVENTS: frozenset[str] = frozenset(
-    {"grid_lost", "grid_restored", "low_battery", "soc_calibrated"}
+    {
+        "grid_lost",
+        "grid_restored",
+        "low_battery",
+        "soc_calibrated",
+        "telemetry_stale",
+        "telemetry_recovered",
+        "high_discharge",
+    }
 )
 
 _SEVERITY_LABELS: dict[str, dict[str, str]] = {
@@ -40,12 +50,18 @@ _EVENT_TYPE_LABELS: dict[str, dict[str, str]] = {
         "grid_restored": "Grid Restored",
         "low_battery": "Low Battery",
         "soc_calibrated": "SoC Calibrated",
+        "telemetry_stale": "Telemetry Stale",
+        "telemetry_recovered": "Telemetry Resumed",
+        "high_discharge": "High Discharge",
     },
     "uk": {
         "grid_lost": "Зникло світло (перехід на батарею)",
         "grid_restored": "Електропостачання відновлено",
         "low_battery": "Низький заряд батареї",
         "soc_calibrated": "SoC відкалібровано",
+        "telemetry_stale": "Немає телеметрії",
+        "telemetry_recovered": "Телеметрія відновлена",
+        "high_discharge": "Високий струм розряду",
     },
 }
 
@@ -70,10 +86,21 @@ class EventNotifier(Protocol):
     async def send_test_message(self, locale: str | None = None) -> bool:
         """Send a connectivity check; return ``True`` when it was accepted."""
 
-    async def send_text(self, text: str) -> bool:
+    async def send_text(
+        self,
+        text: str,
+        *,
+        reply_markup: dict[str, Any] | None = None,
+    ) -> bool:
         """Send a plain-text message; return ``True`` when it was accepted."""
 
-    async def send_photo(self, photo_bytes: bytes, caption: str) -> bool:
+    async def send_photo(
+        self,
+        photo_bytes: bytes,
+        caption: str,
+        *,
+        reply_markup: dict[str, Any] | None = None,
+    ) -> bool:
         """Send a photo with a caption; return ``True`` when it was accepted."""
 
 
@@ -101,9 +128,18 @@ def _event_body(event: DeviceEvent, locale: str) -> str:
             return "Інвертор перейшов на живлення від батареї."
         return event.message
     if event_type == "grid_restored":
-        if locale == "uk":
-            return "Інвертор повернувся до режиму мережі."
-        return event.message
+        base = "Інвертор повернувся до режиму мережі." if locale == "uk" else event.message
+        outage = metadata.get("outage_seconds")
+        soc = metadata.get("calc_soc")
+        if isinstance(outage, int | float) and isinstance(soc, int | float):
+            duration = format_duration_compact(float(outage), locale)
+            if locale == "uk":
+                return (
+                    f"{base}\nТривалість відключення: {duration}. "  # noqa: RUF001
+                    f"Заряд батареї: {soc:.1f}%."
+                )
+            return f"{base}\nOutage duration: {duration}. Battery SoC: {soc:.1f}%."
+        return base
     if event_type == "low_battery":
         soc = metadata.get("calc_soc")
         threshold = metadata.get("threshold")
@@ -132,6 +168,29 @@ def _event_body(event: DeviceEvent, locale: str) -> str:
             if locale == "uk":
                 return f"Заряд батареї відкалібровано до {soc:.1f}% під час повного заряду."
             return f"Battery state of charge calibrated to {soc:.1f}% at full charge."
+        return event.message
+    if event_type == "telemetry_stale":
+        age = metadata.get("age_seconds")
+        minutes = round(float(age) / 60.0) if isinstance(age, int | float) else None
+        if locale == "uk":
+            if minutes is None:
+                return "Телеметрія від пристрою не надходить."
+            return f"Телеметрія від пристрою не надходила {minutes} хв."
+        if minutes is None:
+            return "No telemetry received from the device."
+        return f"No telemetry received from the device for {minutes} min."
+    if event_type == "telemetry_recovered":
+        if locale == "uk":
+            return "Телеметрія відновилася."
+        return "Telemetry has resumed."
+    if event_type == "high_discharge":
+        current = metadata.get("battery_current")
+        duration_seconds = metadata.get("duration_seconds")
+        if isinstance(current, int | float) and isinstance(duration_seconds, int | float):
+            duration = format_duration_compact(float(duration_seconds), locale)
+            if locale == "uk":
+                return f"Високий струм розряду: {abs(current):.1f} А протягом {duration}."  # noqa: RUF001
+            return f"High battery discharge: {abs(current):.1f} A for {duration}."
         return event.message
     return event.message
 
@@ -192,6 +251,22 @@ _DAILY_STRINGS: dict[str, dict[str, str]] = {
         "minutes": "{m} хв",
     },
 }
+
+
+_COMPACT_DURATION_STRINGS: dict[str, dict[str, str]] = {
+    "en": {"hours": "{h}h {m}m", "minutes": "{m}m"},
+    "uk": {"hours": "{h} год {m} хв", "minutes": "{m} хв"},
+}
+
+
+def format_duration_compact(seconds: float, locale: str | None = None) -> str:
+    """Format a duration compactly, e.g. ``3h 42m`` / ``3 год 42 хв``."""
+    strings = _COMPACT_DURATION_STRINGS[normalize_locale(locale)]
+    total_minutes = max(round(float(seconds) / 60.0), 0)
+    hours, mins = divmod(total_minutes, 60)
+    if hours > 0:
+        return strings["hours"].format(h=hours, m=mins)
+    return strings["minutes"].format(m=mins)
 
 
 def _format_duration(minutes: float, strings: dict[str, str]) -> str:
@@ -275,6 +350,7 @@ class TelegramNotifier:
         timeout_seconds: float = 10.0,
         default_locale: str = DEFAULT_LOCALE,
         transport: httpx.AsyncBaseTransport | None = None,
+        mute_state: MuteState | None = None,
     ) -> None:
         if not bot_token:
             raise ValueError("bot_token must not be empty.")
@@ -290,10 +366,24 @@ class TelegramNotifier:
         self._default_locale = normalize_locale(default_locale)
         self._timeout = httpx.Timeout(timeout_seconds)
         self._transport = transport
+        self._mute_state = mute_state
 
     async def notify_event(self, device: Device, event: DeviceEvent) -> bool:
-        """Send ``event`` to Telegram when its type is enabled."""
+        """Send ``event`` to Telegram when its type is enabled and not muted."""
         if event.event_type.strip().lower() not in self._enabled_events:
+            return False
+        if (
+            self._mute_state is not None
+            and self._mute_state.is_muted()
+            and str(event.severity).strip().lower() != "critical"
+        ):
+            logger.info(
+                "Telegram alert suppressed while muted",
+                extra={
+                    "event": "notifications.muted_suppressed",
+                    "event_type": event.event_type,
+                },
+            )
             return False
         locale = normalize_locale(getattr(device, "preferred_locale", None) or self._default_locale)
         return await self._send_message(format_event_message(device, event, locale))
@@ -302,17 +392,30 @@ class TelegramNotifier:
         """Send a localized connectivity check message."""
         return await self._send_message(format_test_message(locale or self._default_locale))
 
-    async def send_text(self, text: str) -> bool:
+    async def send_text(
+        self,
+        text: str,
+        *,
+        reply_markup: dict[str, Any] | None = None,
+    ) -> bool:
         """Send a plain text message (used for the daily text fallback)."""
-        return await self._send_message(text)
+        return await self._send_message(text, reply_markup=reply_markup)
 
-    async def send_photo(self, photo_bytes: bytes, caption: str) -> bool:
+    async def send_photo(
+        self,
+        photo_bytes: bytes,
+        caption: str,
+        *,
+        reply_markup: dict[str, Any] | None = None,
+    ) -> bool:
         """Upload a PNG image so Telegram shows it inline, not as a document."""
         url = f"{TELEGRAM_API_BASE}/bot{self._bot_token}/sendPhoto"
         data = {
             "chat_id": self._chat_id,
             "caption": truncate_telegram_text(caption, TELEGRAM_PHOTO_CAPTION_MAX),
         }
+        if reply_markup is not None:
+            data["reply_markup"] = json.dumps(reply_markup)
         files = {"photo": ("daily-chart.png", photo_bytes, "image/png")}
         try:
             async with httpx.AsyncClient(
@@ -331,13 +434,20 @@ class TelegramNotifier:
             return False
         return self._accepted(response, "photo")
 
-    async def _send_message(self, text: str) -> bool:
+    async def _send_message(
+        self,
+        text: str,
+        *,
+        reply_markup: dict[str, Any] | None = None,
+    ) -> bool:
         url = f"{TELEGRAM_API_BASE}/bot{self._bot_token}/sendMessage"
-        payload = {
+        payload: dict[str, Any] = {
             "chat_id": self._chat_id,
             "text": truncate_telegram_text(text, TELEGRAM_MESSAGE_MAX),
             "disable_web_page_preview": True,
         }
+        if reply_markup is not None:
+            payload["reply_markup"] = reply_markup
         try:
             async with httpx.AsyncClient(
                 timeout=self._timeout,
@@ -393,7 +503,11 @@ class TelegramNotifier:
         return True
 
 
-def build_telegram_notifier(settings: Settings) -> TelegramNotifier | None:
+def build_telegram_notifier(
+    settings: Settings,
+    *,
+    mute_state: MuteState | None = None,
+) -> TelegramNotifier | None:
     """Return a configured notifier, or ``None`` when disabled or incomplete."""
     if not settings.telegram_configured():
         return None
@@ -407,4 +521,5 @@ def build_telegram_notifier(settings: Settings) -> TelegramNotifier | None:
         enabled_events=settings.telegram_event_types(),
         timeout_seconds=settings.telegram_timeout_seconds,
         default_locale=settings.alert_locale,
+        mute_state=mute_state,
     )

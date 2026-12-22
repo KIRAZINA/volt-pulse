@@ -264,6 +264,57 @@ def test_smartess_config_defaults_and_env_example_do_not_drift() -> None:
     assert set(_render_env_entries()) <= set(env_example)
 
 
+def test_smart_alert_settings_defaults_docs_and_validation() -> None:
+    settings = Settings(_env_file=None)
+    fields = Settings.model_fields
+    env_example = _env_example_values()
+    render_entries = _render_env_entries()
+
+    assert settings.telemetry_stale_seconds == 900
+    assert settings.alert_soc_thresholds == "30,20"
+    assert settings.alert_soc_threshold_list() == (30.0, 20.0)
+    assert settings.alert_soc_hysteresis_pct == 5.0
+    assert settings.alert_high_discharge_amps == 0.0
+    assert settings.alert_high_discharge_seconds == 180
+    assert settings.telegram_event_types() >= {
+        "grid_lost",
+        "grid_restored",
+        "low_battery",
+        "telemetry_stale",
+        "telemetry_recovered",
+        "high_discharge",
+    }
+
+    assert fields["telemetry_stale_seconds"].default == 900
+    assert env_example["TELEMETRY_STALE_SECONDS"] == "900"
+    assert env_example["ALERT_SOC_THRESHOLDS"] == settings.alert_soc_thresholds
+    assert env_example["ALERT_SOC_HYSTERESIS_PCT"] == "5.0"
+    assert env_example["ALERT_HIGH_DISCHARGE_AMPS"] == "0"
+    assert env_example["ALERT_HIGH_DISCHARGE_SECONDS"] == "180"
+    assert env_example["TELEGRAM_ENABLED_EVENTS"] == fields["telegram_enabled_events"].default
+    assert render_entries["ALERT_SOC_THRESHOLDS"].get("value") == "30,20"
+    assert render_entries["ALERT_HIGH_DISCHARGE_AMPS"].get("value") == "0"
+
+    configured = Settings(
+        _env_file=None,
+        alert_soc_thresholds="20, 30, 20",
+        alert_soc_hysteresis_pct=7.5,
+        alert_high_discharge_amps=45.0,
+        alert_high_discharge_seconds=60,
+        telemetry_stale_seconds=300,
+    )
+    assert configured.alert_soc_threshold_list() == (30.0, 20.0)
+    assert configured.alert_high_discharge_amps == 45.0
+    assert configured.telemetry_stale_seconds == 300
+
+    with pytest.raises(ValueError, match="Invalid SoC threshold"):
+        Settings(_env_file=None, alert_soc_thresholds="30,not-a-number")
+    with pytest.raises(ValueError, match="must be between 0 and 100"):
+        Settings(_env_file=None, alert_soc_thresholds="120")
+    with pytest.raises(ValueError, match="greater than or equal to 0"):
+        Settings(_env_file=None, alert_high_discharge_amps=-1.0)
+
+
 def test_telegram_bot_commands_are_off_by_default_and_can_be_enabled(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

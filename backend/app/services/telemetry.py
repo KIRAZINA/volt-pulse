@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, cast
@@ -11,7 +11,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import Settings
+from app.core.config import DEFAULT_SOC_THRESHOLDS, Settings
 from app.core.logging import get_logger
 from app.db.models import BatteryProfile as BatteryProfileModel
 from app.db.models import Device, DeviceEvent, TelemetrySample
@@ -32,6 +32,7 @@ from app.domain.telemetry import (
 from app.domain.telemetry import BatteryProfile as DomainBatteryProfile
 from app.providers.base import ProviderAuthenticationError
 from app.providers.registry import ProviderRegistry
+from app.services.alerts import AlertState
 from app.services.notifications import EventNotifier, build_telegram_notifier
 
 logger = get_logger(__name__)
@@ -139,31 +140,83 @@ class TelemetryService:
         low_battery_soc_threshold: float = DEFAULT_LOW_BATTERY_SOC_THRESHOLD,
         smartess_credentials: Mapping[str, Any] | None = None,
         notifier: EventNotifier | None = None,
+        alert_soc_thresholds: Sequence[float] | None = None,
+        alert_soc_hysteresis_pct: float = 5.0,
+        alert_high_discharge_amps: float = 0.0,
+        alert_high_discharge_seconds: float = 180.0,
+        telemetry_stale_seconds: float = 900.0,
+        alert_state: AlertState | None = None,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         if max_gap_seconds <= 0:
             raise ValueError("max_gap_seconds must be positive.")
         if not 0.0 <= low_battery_soc_threshold <= 100.0:
             raise ValueError("low_battery_soc_threshold must be between 0.0 and 100.0.")
+        if alert_soc_thresholds is None:
+            resolved_thresholds = tuple(
+                sorted({*DEFAULT_SOC_THRESHOLDS, float(low_battery_soc_threshold)}, reverse=True)
+            )
+        else:
+            values: list[float] = []
+            for raw_threshold in alert_soc_thresholds:
+                threshold = float(raw_threshold)
+                if not 0.0 <= threshold <= 100.0:
+                    raise ValueError("alert_soc_thresholds must be between 0.0 and 100.0.")
+                if threshold not in values:
+                    values.append(threshold)
+            resolved_thresholds = tuple(sorted(values, reverse=True))
+        if not 0.0 <= alert_soc_hysteresis_pct <= 100.0:
+            raise ValueError("alert_soc_hysteresis_pct must be between 0.0 and 100.0.")
+        if alert_high_discharge_amps < 0.0:
+            raise ValueError("alert_high_discharge_amps must be non-negative.")
+        if alert_high_discharge_seconds < 0.0:
+            raise ValueError("alert_high_discharge_seconds must be non-negative.")
+        if telemetry_stale_seconds < 0.0:
+            raise ValueError("telemetry_stale_seconds must be non-negative.")
         self.max_gap_seconds = float(max_gap_seconds)
         self.low_battery_soc_threshold = float(low_battery_soc_threshold)
+        self.alert_soc_thresholds = resolved_thresholds
+        self.alert_soc_hysteresis_pct = float(alert_soc_hysteresis_pct)
+        self.alert_high_discharge_amps = float(alert_high_discharge_amps)
+        self.alert_high_discharge_seconds = float(alert_high_discharge_seconds)
+        self.telemetry_stale_seconds = float(telemetry_stale_seconds)
         self._smartess_credentials: dict[str, Any] | None = (
             dict(smartess_credentials) if smartess_credentials is not None else None
         )
         self._notifier: EventNotifier | None = notifier
+        self._alert_state = alert_state or AlertState()
+        self._clock = clock or (lambda: datetime.now(UTC))
 
     @property
     def notifier(self) -> EventNotifier | None:
         """Return the configured event notifier, if any."""
         return self._notifier
 
+    @property
+    def alert_state(self) -> AlertState:
+        """Return the process-local alert state used for edge detection."""
+        return self._alert_state
+
     @classmethod
-    def from_settings(cls, settings: Settings) -> TelemetryService:
+    def from_settings(
+        cls,
+        settings: Settings,
+        *,
+        notifier: EventNotifier | None = None,
+        alert_state: AlertState | None = None,
+    ) -> TelemetryService:
         """Build a service configured from application settings."""
         return cls(
             max_gap_seconds=float(settings.max_soc_gap_seconds),
             low_battery_soc_threshold=settings.low_battery_soc_threshold,
             smartess_credentials=settings.smartess_credentials(),
-            notifier=build_telegram_notifier(settings),
+            notifier=notifier if notifier is not None else build_telegram_notifier(settings),
+            alert_soc_thresholds=settings.alert_soc_threshold_list(),
+            alert_soc_hysteresis_pct=settings.alert_soc_hysteresis_pct,
+            alert_high_discharge_amps=settings.alert_high_discharge_amps,
+            alert_high_discharge_seconds=float(settings.alert_high_discharge_seconds),
+            telemetry_stale_seconds=float(settings.telemetry_stale_seconds),
+            alert_state=alert_state,
         )
 
     async def ingest_snapshot(
@@ -176,6 +229,23 @@ class TelemetryService:
         previous_sample = await self._load_latest_sample(session, device.id)
         previous_state = _soc_state_from_sample(previous_sample)
         domain_profile = domain_profile_from_orm(device.battery_profile)
+        snapshot_timestamp = _normalize_sample_timestamp(snapshot.timestamp)
+        previous_timestamp = (
+            _normalize_sample_timestamp(previous_sample.timestamp)
+            if previous_sample is not None
+            else None
+        )
+        # Providers can return their last cached reading during an outage. Only a
+        # newer, sufficiently recent sample ends the watchdog's stale state.
+        is_stale = self._alert_state.is_stale(device.id)
+        was_stale = (
+            is_stale
+            and (previous_timestamp is None or snapshot_timestamp > previous_timestamp)
+            and (self._now() - snapshot_timestamp).total_seconds() < self.telemetry_stale_seconds
+        )
+        evaluate_alerts = (
+            previous_timestamp is None or snapshot_timestamp > previous_timestamp
+        ) and (not is_stale or was_stale)
 
         soc_state = SoCEngine.update(
             previous_state,
@@ -193,12 +263,30 @@ class TelemetryService:
             resolved_profile,
         )
 
+        outage_started_at: datetime | None = None
+        if previous_sample is not None:
+            previous_mode = str(previous_sample.mode).lower()
+            if previous_mode == _BATTERY_MODE and snapshot.mode.value in _GRID_MODES:
+                outage_started_at = await self._load_grid_lost_timestamp(session, device.id)
+                if outage_started_at is None:
+                    outage_started_at = _normalize_sample_timestamp(previous_sample.timestamp)
+
         sample = _build_sample(device, snapshot, soc_state)
-        events = self._build_events(device, previous_sample, snapshot, soc_state)
+        events = self._build_events(
+            device,
+            previous_sample,
+            snapshot,
+            soc_state,
+            outage_started_at=outage_started_at,
+            was_stale=was_stale,
+            evaluate_alerts=evaluate_alerts,
+        )
         session.add(sample)
         for event in events:
             session.add(event)
         await session.flush()
+        if was_stale:
+            self._alert_state.clear_stale(device.id)
 
         await self._dispatch_events(device, events)
 
@@ -389,6 +477,58 @@ class TelemetryService:
                     },
                 )
 
+    async def check_telemetry_watchdog(
+        self,
+        session: AsyncSession,
+        device: Device,
+        *,
+        now: datetime | None = None,
+    ) -> list[DeviceEvent]:
+        """Emit one ``telemetry_stale`` event when a device stops reporting.
+
+        The alert fires at most once until ``ingest_snapshot`` records a new
+        sample (which emits ``telemetry_recovered``). State is process-local.
+        """
+        threshold = self.telemetry_stale_seconds
+        if threshold <= 0.0:
+            return []
+        current = _normalize_sample_timestamp(now) if now is not None else self._now()
+        latest = await self._load_latest_sample(session, device.id)
+        if latest is not None:
+            reference = _normalize_sample_timestamp(latest.timestamp)
+            metadata: dict[str, Any] = {
+                "last_sample_at": reference.isoformat(),
+                "threshold_seconds": threshold,
+            }
+        else:
+            created_at = getattr(device, "created_at", None)
+            if created_at is None:
+                return []
+            reference = _normalize_sample_timestamp(created_at)
+            metadata = {
+                "last_sample_at": None,
+                "threshold_seconds": threshold,
+            }
+        age_seconds = max((current - reference).total_seconds(), 0.0)
+        if age_seconds < threshold:
+            return []
+        if not self._alert_state.mark_stale(device.id):
+            return []
+        metadata["age_seconds"] = age_seconds
+        minutes = max(round(age_seconds / 60.0), 0)
+        event = DeviceEvent(
+            device_id=device.id,
+            event_type="telemetry_stale",
+            severity="warning",
+            message=f"No telemetry received from the device for {minutes} min.",
+            timestamp=current,
+            metadata_json=metadata,
+        )
+        session.add(event)
+        await session.flush()
+        await self._dispatch_events(device, [event])
+        return [event]
+
     async def _load_latest_sample(
         self,
         session: AsyncSession,
@@ -403,15 +543,44 @@ class TelemetryService:
         result = await session.execute(statement)
         return result.scalars().first()
 
+    async def _load_grid_lost_timestamp(
+        self,
+        session: AsyncSession,
+        device_id: UUID,
+    ) -> datetime | None:
+        statement = (
+            select(DeviceEvent)
+            .where(
+                DeviceEvent.device_id == device_id,
+                DeviceEvent.event_type == "grid_lost",
+            )
+            .order_by(DeviceEvent.timestamp.desc(), DeviceEvent.id.desc())
+            .limit(1)
+        )
+        result = await session.execute(statement)
+        event = result.scalars().first()
+        if event is None:
+            return None
+        return _normalize_sample_timestamp(event.timestamp)
+
+    def _now(self) -> datetime:
+        value = self._clock()
+        return _normalize_sample_timestamp(value)
+
     def _build_events(
         self,
         device: Device,
         previous: TelemetrySample | None,
         snapshot: TelemetrySnapshot,
         soc_state: SoCState,
+        *,
+        outage_started_at: datetime | None = None,
+        was_stale: bool = False,
+        evaluate_alerts: bool = True,
     ) -> list[DeviceEvent]:
         events: list[DeviceEvent] = []
         new_mode = snapshot.mode.value
+        snapshot_timestamp = _normalize_sample_timestamp(snapshot.timestamp)
 
         if previous is not None:
             previous_mode = str(previous.mode).lower()
@@ -430,6 +599,14 @@ class TelemetryService:
                     )
                 )
             elif previous_mode == _BATTERY_MODE and new_mode in _GRID_MODES:
+                outage_seconds = 0.0
+                if outage_started_at is not None:
+                    outage_seconds = max(
+                        (
+                            snapshot_timestamp - _normalize_sample_timestamp(outage_started_at)
+                        ).total_seconds(),
+                        0.0,
+                    )
                 events.append(
                     DeviceEvent(
                         device_id=device.id,
@@ -440,6 +617,8 @@ class TelemetryService:
                         metadata_json={
                             "previous_mode": previous_mode,
                             "mode": new_mode,
+                            "outage_seconds": outage_seconds,
+                            "calc_soc": soc_state.soc_percent,
                         },
                     )
                 )
@@ -462,24 +641,78 @@ class TelemetryService:
             )
 
         previous_soc = previous.calc_soc if previous is not None else None
-        threshold = self.low_battery_soc_threshold
-        if soc_state.soc_percent <= threshold and (
-            previous is None or previous_soc is None or previous_soc > threshold
-        ):
+        if evaluate_alerts and self.alert_soc_thresholds:
+            fired_threshold = self._alert_state.evaluate_soc_thresholds(
+                device.id,
+                soc_state.soc_percent,
+                self.alert_soc_thresholds,
+                self.alert_soc_hysteresis_pct,
+            )
+            if fired_threshold is not None:
+                lowest_threshold = min(self.alert_soc_thresholds)
+                severity = "critical" if fired_threshold <= lowest_threshold + 1e-9 else "warning"
+                events.append(
+                    DeviceEvent(
+                        device_id=device.id,
+                        event_type="low_battery",
+                        severity=severity,
+                        message=(
+                            f"Battery state of charge {soc_state.soc_percent:.1f}% is at or "
+                            f"below the {fired_threshold:.1f}% threshold."
+                        ),
+                        timestamp=snapshot.timestamp,
+                        metadata_json={
+                            "calc_soc": soc_state.soc_percent,
+                            "previous_calc_soc": previous_soc,
+                            "threshold": fired_threshold,
+                        },
+                    )
+                )
+
+        if evaluate_alerts and self.alert_high_discharge_amps > 0.0:
+            high_discharge = self._alert_state.evaluate_high_discharge(
+                device.id,
+                mode=new_mode,
+                current_amps=snapshot.battery_current,
+                timestamp=snapshot_timestamp,
+                threshold_amps=self.alert_high_discharge_amps,
+                duration_seconds=self.alert_high_discharge_seconds,
+            )
+            if high_discharge:
+                discharge_amps = abs(snapshot.battery_current)
+                events.append(
+                    DeviceEvent(
+                        device_id=device.id,
+                        event_type="high_discharge",
+                        severity="warning",
+                        message=(
+                            f"High battery discharge: {discharge_amps:.1f} A sustained for "
+                            f"{round(self.alert_high_discharge_seconds)} s."
+                        ),
+                        timestamp=snapshot.timestamp,
+                        metadata_json={
+                            "battery_current": snapshot.battery_current,
+                            "discharge_amps": discharge_amps,
+                            "duration_seconds": self.alert_high_discharge_seconds,
+                            "threshold_amps": self.alert_high_discharge_amps,
+                        },
+                    )
+                )
+
+        if was_stale:
             events.append(
                 DeviceEvent(
                     device_id=device.id,
-                    event_type="low_battery",
-                    severity="critical",
-                    message=(
-                        f"Battery state of charge {soc_state.soc_percent:.1f}% is at or "
-                        f"below the {threshold:.1f}% threshold."
-                    ),
+                    event_type="telemetry_recovered",
+                    severity="info",
+                    message="Telemetry has resumed.",
                     timestamp=snapshot.timestamp,
                     metadata_json={
-                        "calc_soc": soc_state.soc_percent,
-                        "previous_calc_soc": previous_soc,
-                        "threshold": threshold,
+                        "previous_sample_at": (
+                            _normalize_sample_timestamp(previous.timestamp).isoformat()
+                            if previous is not None
+                            else None
+                        ),
                     },
                 )
             )

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import AsyncIterator, Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 import httpx
@@ -17,6 +17,7 @@ from app.core.config import Settings
 from app.core.db import get_db
 from app.core.locale import locale_from_accept_language, normalize_locale
 from app.db.models import Device, DeviceEvent, TelemetrySample
+from app.services.alerts import MuteState
 from app.services.notifications import (
     TELEGRAM_MESSAGE_MAX,
     TELEGRAM_PHOTO_CAPTION_MAX,
@@ -155,6 +156,7 @@ def _notifier(
     *,
     enabled_events: frozenset[str] | None = None,
     default_locale: str = "en",
+    mute_state: MuteState | None = None,
 ) -> TelegramNotifier:
     return TelegramNotifier(
         bot_token=TOKEN,
@@ -162,11 +164,22 @@ def _notifier(
         enabled_events=(
             enabled_events
             if enabled_events is not None
-            else frozenset({"grid_lost", "grid_restored", "low_battery", "soc_calibrated"})
+            else frozenset(
+                {
+                    "grid_lost",
+                    "grid_restored",
+                    "low_battery",
+                    "soc_calibrated",
+                    "telemetry_stale",
+                    "telemetry_recovered",
+                    "high_discharge",
+                }
+            )
         ),
         timeout_seconds=5.0,
         default_locale=default_locale,
         transport=transport,
+        mute_state=mute_state,
     )
 
 
@@ -354,6 +367,149 @@ def test_format_event_message_localizes_all_event_types() -> None:
     )
     assert "100.0%" in format_event_message(device, calibrated_full, "uk")
     assert "100.0%" in format_event_message(device, calibrated_full, "en")
+
+
+def test_format_event_message_includes_restore_outage_and_soc() -> None:
+    device = _device()
+    event = _event(
+        event_type="grid_restored",
+        severity="info",
+        message="Grid power restored; inverter left battery mode.",
+        metadata={"outage_seconds": 13320.0, "calc_soc": 55.4},
+    )
+
+    english = format_event_message(device, event, "en")
+    assert "Outage duration: 3h 42m." in english
+    assert "Battery SoC: 55.4%." in english
+
+    ukrainian = format_event_message(device, event, "uk")
+    assert "Тривалість відключення: 3 год 42 хв." in ukrainian
+    assert "Заряд батареї: 55.4%." in ukrainian
+
+
+def test_format_event_message_handles_stale_recovered_and_high_discharge() -> None:
+    device = _device()
+
+    stale_en = format_event_message(
+        device,
+        _event(
+            event_type="telemetry_stale",
+            severity="warning",
+            metadata={"age_seconds": 900.0},
+        ),
+        "en",
+    )
+    assert "Telemetry Stale" in stale_en
+    assert "for 15 min" in stale_en
+
+    stale_uk = format_event_message(
+        device,
+        _event(
+            event_type="telemetry_stale",
+            severity="warning",
+            metadata={"age_seconds": 900.0},
+        ),
+        "uk",
+    )
+    assert "15 хв" in stale_uk
+
+    recovered = format_event_message(
+        device,
+        _event(event_type="telemetry_recovered", severity="info"),
+        "en",
+    )
+    assert "Telemetry Resumed" in recovered
+    assert "Telemetry has resumed." in recovered
+
+    high_en = format_event_message(
+        device,
+        _event(
+            event_type="high_discharge",
+            severity="warning",
+            metadata={"battery_current": -48.5, "duration_seconds": 180.0},
+        ),
+        "en",
+    )
+    assert "High Discharge" in high_en
+    assert "48.5 A for 3m" in high_en
+
+    high_uk = format_event_message(
+        device,
+        _event(
+            event_type="high_discharge",
+            severity="warning",
+            metadata={"battery_current": -48.5, "duration_seconds": 180.0},
+        ),
+        "uk",
+    )
+    assert "48.5 А" in high_uk  # noqa: RUF001
+
+
+async def test_telegram_notifier_suppresses_non_critical_alerts_while_muted() -> None:
+    captured: list[httpx.Request] = []
+    mute = MuteState()
+    mute.mute_for(7200)
+    notifier = _notifier(_transport(captured=captured), mute_state=mute)
+    device = _device()
+
+    for event_type, severity in (
+        ("telemetry_stale", "warning"),
+        ("high_discharge", "warning"),
+        ("grid_restored", "info"),
+        ("low_battery", "warning"),
+    ):
+        sent = await notifier.notify_event(
+            device,
+            _event(event_type=event_type, severity=severity),
+        )
+        assert sent is False
+
+    critical = _event(
+        event_type="low_battery",
+        severity="critical",
+        message="Battery state of charge 14.4% is at or below the 20.0% threshold.",
+        metadata={"calc_soc": 14.4, "threshold": 20.0},
+    )
+    assert await notifier.notify_event(device, critical) is True
+    assert len(captured) == 1
+    assert "[CRITICAL] Low Battery" in json_body(captured[0])["text"]
+
+    # Command replies still work while muted; only alert dispatch checks mute.
+    assert await notifier.send_text("status reply") is True
+    assert len(captured) == 2
+
+
+async def test_telegram_notifier_resumes_non_critical_alerts_after_mute_expires() -> None:
+    captured: list[httpx.Request] = []
+    now = [BASE_TIME]
+    mute = MuteState(clock=lambda: now[0])
+    mute.mute_for(3600, now=now[0])
+    notifier = _notifier(_transport(captured=captured), mute_state=mute)
+
+    assert (
+        await notifier.notify_event(_device(), _event(event_type="grid_restored", severity="info"))
+        is False
+    )
+    now[0] = BASE_TIME + timedelta(hours=1)
+    assert (
+        await notifier.notify_event(_device(), _event(event_type="grid_restored", severity="info"))
+        is True
+    )
+    assert len(captured) == 1
+
+
+async def test_telegram_notifier_sends_reply_markup_for_text_and_photo() -> None:
+    captured: list[httpx.Request] = []
+    notifier = _notifier(_transport(captured=captured))
+    markup = {"inline_keyboard": [[{"text": "Refresh", "callback_data": "status:refresh"}]]}
+
+    assert await notifier.send_text("status", reply_markup=markup) is True
+    assert json_body(captured[0])["reply_markup"] == markup
+
+    assert await notifier.send_photo(b"\x89PNG\r\n\x1a\nfake", "chart", reply_markup=markup) is True
+    assert markup["inline_keyboard"][0][0]["callback_data"] in _multipart_field(
+        captured[1], "reply_markup"
+    )
 
 
 async def test_telegram_notifier_uses_device_preferred_locale_for_background_alerts() -> None:

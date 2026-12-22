@@ -8,13 +8,18 @@ import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
+from app.core.config import Settings
 from app.main import create_app
 
 
 @pytest.fixture
 def app() -> FastAPI:
-    """Return a fresh application instance for each test."""
-    return create_app()
+    """Return a fresh application instance for each test.
+
+    Ignore local ``.env`` files so a developer's real credentials (for example
+    ``API_TOKEN`` or Telegram settings) cannot alter test behavior.
+    """
+    return create_app(Settings(_env_file=None))
 
 
 @pytest.fixture

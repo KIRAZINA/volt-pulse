@@ -23,6 +23,29 @@ _DEFAULT_PROVIDER_SECRET_KEY = "replace-with-a-long-random-secret"
 _DEFAULT_CORS_ORIGINS = ("http://localhost:5173",)
 _ASYNC_PG_SCHEME = "postgresql+asyncpg://"
 _VALID_SSL_MODES = frozenset({"disable", "allow", "prefer", "require", "verify-ca", "verify-full"})
+DEFAULT_SOC_THRESHOLDS: tuple[float, ...] = (30.0, 20.0)
+DEFAULT_TELEGRAM_EVENTS = (
+    "grid_lost,grid_restored,low_battery,soc_calibrated,"
+    "telemetry_stale,telemetry_recovered,high_discharge"
+)
+
+
+def parse_soc_thresholds(raw: str) -> tuple[float, ...]:
+    """Parse ``ALERT_SOC_THRESHOLDS`` into descending unique percentages."""
+    values: list[float] = []
+    for part in raw.split(","):
+        item = part.strip()
+        if not item:
+            continue
+        try:
+            threshold = float(item)
+        except ValueError as exc:
+            raise ValueError(f"Invalid SoC threshold {item!r}.") from exc
+        if not 0.0 <= threshold <= 100.0:
+            raise ValueError(f"SoC threshold {threshold!r} must be between 0 and 100.")
+        if threshold not in values:
+            values.append(threshold)
+    return tuple(sorted(values, reverse=True))
 
 
 def normalize_database_url(raw: str) -> tuple[str, str | None]:
@@ -135,6 +158,11 @@ class Settings(BaseSettings):
     poll_interval_seconds: int = Field(default=60, ge=5)
     low_battery_soc_threshold: float = Field(default=20.0, ge=0.0, le=100.0)
     max_soc_gap_seconds: int = 1800
+    telemetry_stale_seconds: int = Field(default=900, ge=0)
+    alert_soc_thresholds: str = "30,20"
+    alert_soc_hysteresis_pct: float = Field(default=5.0, ge=0.0, le=100.0)
+    alert_high_discharge_amps: float = Field(default=0.0, ge=0.0)
+    alert_high_discharge_seconds: int = Field(default=180, ge=0)
 
     # SmartESS / DessMonitor (Eybond) provider. Credentials are optional; when
     # omitted, SmartESS authentication fails cleanly without affecting mock devices.
@@ -156,7 +184,7 @@ class Settings(BaseSettings):
     telegram_alerts_enabled: bool = False
     telegram_bot_token: SecretStr | None = None
     telegram_chat_id: str | None = None
-    telegram_enabled_events: str = "grid_lost,grid_restored,low_battery,soc_calibrated"
+    telegram_enabled_events: str = DEFAULT_TELEGRAM_EVENTS
     telegram_timeout_seconds: float = Field(default=10.0, gt=0.0)
     telegram_bot_commands_enabled: bool = False
     telegram_bot_poll_interval_seconds: float = Field(default=5.0, gt=0.0)
@@ -202,6 +230,16 @@ class Settings(BaseSettings):
     def _normalize_cors_origins(cls, value: object) -> object:
         return _parse_cors_origins(value)
 
+    @field_validator("alert_soc_thresholds", mode="before")
+    @classmethod
+    def _normalize_alert_soc_thresholds(cls, value: object) -> object:
+        if value is None:
+            return ""
+        if isinstance(value, str):
+            parse_soc_thresholds(value)
+            return value.strip()
+        return value
+
     @model_validator(mode="before")
     @classmethod
     def _prepare_database_url(cls, data: object) -> object:
@@ -235,6 +273,10 @@ class Settings(BaseSettings):
         if self.smartess_password is not None:
             credentials["password"] = self.smartess_password.get_secret_value()
         return credentials
+
+    def alert_soc_threshold_list(self) -> tuple[float, ...]:
+        """Return the configured SoC alert thresholds (descending)."""
+        return parse_soc_thresholds(self.alert_soc_thresholds)
 
     def telegram_event_types(self) -> frozenset[str]:
         """Return the normalized set of event types that trigger alerts."""
