@@ -144,66 +144,7 @@ export function Header({
       </div>
 
       <div className="toolbar">
-        <div className="toolbar-group toolbar-device">
-          <label className="field-inline" htmlFor="device-selector">
-            <span className="field-inline-label">{t('header.device')}</span>
-            <span className="select-shell">
-              <select
-                id="device-selector"
-                className="select-input device-select"
-                value={selectedDeviceId ?? ''}
-                onChange={(event) => onSelectDevice(event.target.value)}
-                disabled={devices.length === 0}
-              >
-                {devices.length === 0 ? <option value="">{t('header.noDevices')}</option> : null}
-                {devices.map((device) => (
-                  <option key={device.id} value={device.id}>
-                    {device.name} · {device.provider}
-                    {device.is_active ? '' : t('header.inactiveSuffix')}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown className="select-chevron" size={16} aria-hidden="true" />
-            </span>
-          </label>
-        </div>
-
-        <div className="toolbar-group toolbar-actions">
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={onPoll}
-            disabled={!hasSelection || polling}
-          >
-            {polling ? (
-              <Loader2 size={16} className="spin" aria-hidden="true" />
-            ) : (
-              <BatteryCharging size={16} aria-hidden="true" />
-            )}
-            {polling ? t('header.polling') : t('header.pollNow')}
-          </button>
-
-          <div className="lang-toggle" role="group" aria-label={t('header.language')}>
-            <button
-              type="button"
-              className={`lang-btn ${locale === 'uk' ? 'lang-btn-active' : ''}`}
-              aria-pressed={locale === 'uk'}
-              onClick={() => setLocale('uk')}
-              title={t('header.language.title')}
-            >
-              {t('header.language.uk')}
-            </button>
-            <button
-              type="button"
-              className={`lang-btn ${locale === 'en' ? 'lang-btn-active' : ''}`}
-              aria-pressed={locale === 'en'}
-              onClick={() => setLocale('en')}
-              title={t('header.language.title')}
-            >
-              {t('header.language.en')}
-            </button>
-          </div>
-
+        <div className="toolbar-group toolbar-menu">
           <div className="menu-wrap" ref={menuRef}>
             <button
               type="button"
@@ -301,6 +242,69 @@ export function Header({
                 </div>
               </div>
             ) : null}
+          </div>
+        </div>
+
+        <div className="toolbar-group toolbar-actions">
+          <div className="toolbar-device">
+            <label className="field-inline" htmlFor="device-selector">
+              <span className="field-inline-label">{t('header.device')}</span>
+              <span className="select-shell">
+                <select
+                  id="device-selector"
+                  className="select-input device-select"
+                  value={selectedDeviceId ?? ''}
+                  onChange={(event) => onSelectDevice(event.target.value)}
+                  disabled={devices.length === 0}
+                >
+                  {devices.length === 0 ? (
+                    <option value="">{t('header.noDevices')}</option>
+                  ) : null}
+                  {devices.map((device) => (
+                    <option key={device.id} value={device.id}>
+                      {device.name} · {device.provider}
+                      {device.is_active ? '' : t('header.inactiveSuffix')}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown className="select-chevron" size={16} aria-hidden="true" />
+              </span>
+            </label>
+          </div>
+
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={onPoll}
+            disabled={!hasSelection || polling}
+          >
+            {polling ? (
+              <Loader2 size={16} className="spin" aria-hidden="true" />
+            ) : (
+              <BatteryCharging size={16} aria-hidden="true" />
+            )}
+            {polling ? t('header.polling') : t('header.pollNow')}
+          </button>
+
+          <div className="lang-toggle" role="group" aria-label={t('header.language')}>
+            <button
+              type="button"
+              className={`lang-btn ${locale === 'uk' ? 'lang-btn-active' : ''}`}
+              aria-pressed={locale === 'uk'}
+              onClick={() => setLocale('uk')}
+              title={t('header.language.title')}
+            >
+              {t('header.language.uk')}
+            </button>
+            <button
+              type="button"
+              className={`lang-btn ${locale === 'en' ? 'lang-btn-active' : ''}`}
+              aria-pressed={locale === 'en'}
+              onClick={() => setLocale('en')}
+              title={t('header.language.title')}
+            >
+              {t('header.language.en')}
+            </button>
           </div>
         </div>
       </div>
