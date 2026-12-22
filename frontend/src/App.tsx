@@ -899,7 +899,7 @@ export default function App() {
           </div>
         ) : null}
 
-        <KpiGrid latest={latest} locale={alertLocale} />
+        <KpiGrid latest={latest} />
 
         <TelemetryCharts
           history={history}

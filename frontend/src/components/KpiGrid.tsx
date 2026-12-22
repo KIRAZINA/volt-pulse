@@ -19,15 +19,13 @@ import {
   socMethodLabel,
   socTone,
 } from '../lib/format'
-import type { AlertLocale } from '../lib/locale'
 import { RuntimeCard } from './RuntimeCard'
 
 interface KpiGridProps {
   latest: LatestTelemetryResponse
-  locale: AlertLocale
 }
 
-export function KpiGrid({ latest, locale }: KpiGridProps) {
+export function KpiGrid({ latest }: KpiGridProps) {
   const { sample } = latest
   const calcSoc = sample.calc_soc
   const rawSoc = sample.raw_soc
@@ -111,7 +109,7 @@ export function KpiGrid({ latest, locale }: KpiGridProps) {
         </div>
       </article>
 
-      <RuntimeCard latest={latest} locale={locale} />
+      <RuntimeCard latest={latest} />
 
       <article className="kpi-card kpi-wide">
         <header className="kpi-head">

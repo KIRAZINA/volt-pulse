@@ -4,7 +4,6 @@ import type {
   InverterMode,
   SoCMethod,
 } from '../api/types'
-import type { AlertLocale } from './locale'
 
 const numberFormatterCache = new Map<number, Intl.NumberFormat>()
 
@@ -13,7 +12,7 @@ function numberFormatter(digits: number): Intl.NumberFormat {
   if (cached) {
     return cached
   }
-  const formatter = new Intl.NumberFormat(undefined, {
+  const formatter = new Intl.NumberFormat('en-US', {
     minimumFractionDigits: digits,
     maximumFractionDigits: digits,
   })
@@ -63,18 +62,6 @@ export function formatRuntime(hours: number | null | undefined): string {
   return `${wholeHours}h ${minutes}m`
 }
 
-export function formatDurationMinutes(minutes: number, locale: AlertLocale): string {
-  if (locale === 'en') {
-    return formatRuntime(minutes / 60)
-  }
-  const total = minutes > 0 ? Math.max(1, Math.round(minutes)) : 0
-  const hours = Math.floor(total / 60)
-  const remainder = total % 60
-  if (hours === 0) return `${remainder} хв`
-  if (remainder === 0) return `${hours} год`
-  return `${hours} год ${remainder} хв`
-}
-
 export function parseTimestamp(value: string): Date | null {
   const parsed = new Date(value)
   if (Number.isNaN(parsed.getTime())) {
@@ -88,7 +75,7 @@ export function formatTimestamp(value: string): string {
   if (!date) {
     return value
   }
-  return new Intl.DateTimeFormat(undefined, {
+  return new Intl.DateTimeFormat('en-US', {
     month: 'short',
     day: 'numeric',
     hour: '2-digit',
@@ -98,7 +85,7 @@ export function formatTimestamp(value: string): string {
 }
 
 export function formatShortTime(date: Date): string {
-  return new Intl.DateTimeFormat(undefined, {
+  return new Intl.DateTimeFormat('en-US', {
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
@@ -111,12 +98,12 @@ export function formatChartTick(value: string | number, multiDay: boolean): stri
     return String(value)
   }
   if (!multiDay) {
-    return new Intl.DateTimeFormat(undefined, {
+    return new Intl.DateTimeFormat('en-US', {
       hour: '2-digit',
       minute: '2-digit',
     }).format(date)
   }
-  return new Intl.DateTimeFormat(undefined, {
+  return new Intl.DateTimeFormat('en-US', {
     month: 'short',
     day: 'numeric',
     hour: '2-digit',

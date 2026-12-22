@@ -64,9 +64,10 @@ export function localHourLabel(timestamp: string | number, timeZone: string): st
     return typeof timestamp === 'string' ? timestamp.slice(11, 16) : ''
   }
   try {
-    return new Intl.DateTimeFormat('uk-UA', {
+    return new Intl.DateTimeFormat('en-GB', {
       hour: '2-digit',
       minute: '2-digit',
+      hourCycle: 'h23',
       timeZone,
     }).format(date)
   } catch {

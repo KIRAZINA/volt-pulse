@@ -1,5 +1,5 @@
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { LatestTelemetryResponse } from '../api/types'
 import { RuntimeCard } from './RuntimeCard'
@@ -38,29 +38,34 @@ function telemetry(
 }
 
 describe('RuntimeCard', () => {
-  it('shows the charging ETA and current in both locales', () => {
-    const latest = telemetry(29, 50, null, 174)
-    const english = renderToStaticMarkup(<RuntimeCard latest={latest} locale="en" />)
-    expect(english).toContain('Time to Full')
-    expect(english).toContain('2h 54m')
-    expect(english).toMatch(/Charging at \+29[.,]0 A · ETA to 100%/)
+  afterEach(() => vi.unstubAllGlobals())
 
-    const ukrainian = renderToStaticMarkup(<RuntimeCard latest={latest} locale="uk" />)
-    expect(ukrainian).toContain('Час до повного заряду')
-    expect(ukrainian).toContain('2 год 54 хв')
+  it('shows the charging ETA in English even with Ukrainian browser preferences', () => {
+    vi.stubGlobal('navigator', { language: 'uk-UA', languages: ['uk-UA'] })
+    const latest = telemetry(27, 50, null, 115)
+    const english = renderToStaticMarkup(<RuntimeCard latest={latest} />)
+    expect(english).toContain('Time to Full')
+    expect(english).toContain('1h 55m')
+    expect(english).toContain('Charging at +27.0 A · ETA to 100%')
   })
 
   it('shows discharge runtime, idle, and full without a charge ETA', () => {
-    const discharge = renderToStaticMarkup(<RuntimeCard latest={telemetry(-10, 99.5, 4.2, 174)} locale="en" />)
+    const discharge = renderToStaticMarkup(<RuntimeCard latest={telemetry(-10, 99.5, 4.2, 174)} />)
     expect(discharge).toContain('Estimated Runtime')
     expect(discharge).toContain('4h 12m')
     expect(discharge).not.toContain('Time to Full')
 
-    const idle = renderToStaticMarkup(<RuntimeCard latest={telemetry(0, 50, null, null)} locale="en" />)
+    const idle = renderToStaticMarkup(<RuntimeCard latest={telemetry(0, 50, null, null)} />)
     expect(idle).toContain('Idle')
 
-    const full = renderToStaticMarkup(<RuntimeCard latest={telemetry(2, 99.5, null, 174)} locale="en" />)
+    const full = renderToStaticMarkup(<RuntimeCard latest={telemetry(2, 99.5, null, 174)} />)
     expect(full).toContain('Fully charged')
     expect(full).not.toContain('Time to Full')
+  })
+
+  it('shows charging when an ETA is unavailable', () => {
+    const card = renderToStaticMarkup(<RuntimeCard latest={telemetry(0.5, 50, null, null)} />)
+    expect(card).toContain('Charging · ETA unavailable')
+    expect(card).not.toContain('Time to Full')
   })
 })

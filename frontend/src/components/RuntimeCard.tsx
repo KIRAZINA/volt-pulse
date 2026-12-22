@@ -1,44 +1,29 @@
 import { Timer } from 'lucide-react'
 
 import type { LatestTelemetryResponse } from '../api/types'
-import { currentDirection, formatDurationMinutes, formatSigned } from '../lib/format'
-import type { AlertLocale } from '../lib/locale'
+import { currentDirection, formatRuntime, formatSigned } from '../lib/format'
 
 // Keep charging boundaries aligned with the backend estimator.
 const FULL_CHARGE_SOC_THRESHOLD = 99.5
 const MIN_CHARGE_CURRENT_AMPS = 1
 
 const labels = {
-  en: {
-    runtime: 'Estimated Runtime',
-    fullTime: 'Time to Full',
-    discharge: 'Until reserve at current discharge load',
-    charging: 'Charging at {current} · ETA to 100%',
-    noEta: 'Charging · ETA unavailable',
-    noLoad: 'Load too small for a meaningful estimate',
-    idle: 'Idle',
-    full: 'Fully charged',
-    noDischarge: 'No active discharge load',
-  },
-  uk: {
-    runtime: 'Орієнтовний час роботи',
-    fullTime: 'Час до повного заряду',
-    discharge: 'До резерву за поточного навантаження',
-    charging: 'Заряджання {current} · до 100%',
-    noEta: 'Заряджання · час невідомий',
-    noLoad: 'Навантаження замале для оцінки',
-    idle: 'Без навантаження',
-    full: 'Повністю заряджена',
-    noDischarge: 'Немає активного розряду',
-  },
-} satisfies Record<AlertLocale, Record<string, string>>
+  runtime: 'Estimated Runtime',
+  fullTime: 'Time to Full',
+  discharge: 'Until reserve at current discharge load',
+  charging: 'Charging at {current} · ETA to 100%',
+  noEta: 'Charging · ETA unavailable',
+  noLoad: 'Load too small for a meaningful estimate',
+  idle: 'Idle',
+  full: 'Fully charged',
+  noDischarge: 'No active discharge load',
+}
 
 interface RuntimeCardProps {
   latest: LatestTelemetryResponse
-  locale: AlertLocale
 }
 
-export function RuntimeCard({ latest, locale }: RuntimeCardProps) {
+export function RuntimeCard({ latest }: RuntimeCardProps) {
   const { sample, runtime_hours: runtimeHours, estimated_charge_minutes: chargeMinutes } = latest
   const direction = currentDirection(sample.battery_current)
   const full =
@@ -51,25 +36,24 @@ export function RuntimeCard({ latest, locale }: RuntimeCardProps) {
     chargeMinutes != null &&
     Number.isFinite(chargeMinutes) &&
     chargeMinutes > 0
-  const strings = labels[locale]
   let value: string
   let caption: string
   let textValue = false
 
   if (chargingEta) {
-    value = formatDurationMinutes(chargeMinutes, locale)
-    caption = strings.charging.replace('{current}', formatSigned(sample.battery_current, 1, ' A'))
+    value = formatRuntime(chargeMinutes / 60)
+    caption = labels.charging.replace('{current}', formatSigned(sample.battery_current, 1, ' A'))
   } else if (full) {
-    value = strings.full
+    value = labels.full
     caption = ''
     textValue = true
   } else if (direction === 'discharging' && runtimeHours !== null && Number.isFinite(runtimeHours)) {
-    value = formatDurationMinutes(runtimeHours * 60, locale)
-    caption = strings.discharge
+    value = formatRuntime(runtimeHours)
+    caption = labels.discharge
   } else {
-    value = direction === 'idle' ? strings.idle : '—'
+    value = direction === 'idle' ? labels.idle : '—'
     caption =
-      direction === 'charging' ? strings.noEta : direction === 'discharging' ? strings.noLoad : strings.noDischarge
+      direction === 'charging' ? labels.noEta : direction === 'discharging' ? labels.noLoad : labels.noDischarge
     textValue = true
   }
 
@@ -80,7 +64,7 @@ export function RuntimeCard({ latest, locale }: RuntimeCardProps) {
           <span className="kpi-icon tone-sky" aria-hidden="true">
             <Timer size={17} />
           </span>
-          <span className="kpi-label">{chargingEta ? strings.fullTime : strings.runtime}</span>
+          <span className="kpi-label">{chargingEta ? labels.fullTime : labels.runtime}</span>
         </div>
       </header>
       <div className="kpi-value-row kpi-runtime-row">
