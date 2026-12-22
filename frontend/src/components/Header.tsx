@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   ChevronDown,
   Loader2,
+  LogOut,
   Plus,
   Settings2,
   Trash2,
@@ -32,6 +33,8 @@ interface HeaderProps {
   onCancelDelete: () => void
   onConfirmDelete: () => void
   deleting: boolean
+  hasApiToken: boolean
+  onClearApiToken: () => void
 }
 
 export function Header({
@@ -51,6 +54,8 @@ export function Header({
   onCancelDelete,
   onConfirmDelete,
   deleting,
+  hasApiToken,
+  onClearApiToken,
 }: HeaderProps) {
   const selectedDevice = devices.find((device) => device.id === selectedDeviceId) ?? null
   const hasSelection = selectedDevice !== null
@@ -166,6 +171,18 @@ export function Header({
             <Trash2 size={16} aria-hidden="true" />
             Delete
           </button>
+
+          {hasApiToken ? (
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={onClearApiToken}
+              title="Remove the saved API token from this browser"
+            >
+              <LogOut size={16} aria-hidden="true" />
+              Log out / Clear token
+            </button>
+          ) : null}
         </div>
       </div>
 

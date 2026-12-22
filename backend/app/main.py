@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
 
 from app.api.v1 import router as api_v1_router
+from app.core.auth import ApiTokenMiddleware
 from app.core.config import Settings, get_settings
 from app.core.db import async_session_factory, dispose_engine
 from app.core.logging import configure_logging, get_logger
@@ -148,13 +149,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.state.bot_poller = None
     application.state.send_daily_chart = _make_daily_chart_sender(application)
 
+    # Add auth before CORS so CORS stays outermost and 401 responses still get
+    # CORS headers (and OPTIONS preflights are answered without a token).
+    application.add_middleware(ApiTokenMiddleware, api_token=resolved_settings.api_token)
+
     if resolved_settings.cors_origins:
         application.add_middleware(
             CORSMiddleware,
             allow_origins=resolved_settings.cors_origins,
             allow_credentials=False,
             allow_methods=["*"],
-            allow_headers=["*"],
+            allow_headers=["Accept", "Authorization", "Content-Type", "X-API-Key"],
         )
 
     @application.get(

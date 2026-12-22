@@ -1969,6 +1969,10 @@ code {
   animation: modal-in 0.18s ease-out;
 }
 
+.auth-modal-card {
+  width: min(420px, 100%);
+}
+
 .modal-header,
 .drawer-header {
   display: flex;

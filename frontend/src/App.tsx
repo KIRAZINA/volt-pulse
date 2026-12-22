@@ -3,6 +3,7 @@ import { AlertTriangle, CheckCircle2, Loader2, RefreshCw, X } from 'lucide-react
 
 import {
   calibrateDeviceSoc,
+  clearStoredApiToken,
   createDevice,
   deleteDevice,
   downloadTelemetryCsv,
@@ -12,12 +13,15 @@ import {
   getErrorMessage,
   getHealth,
   getLatestTelemetry,
+  getStoredApiToken,
   getTelemetryHistory,
   isApiError,
   listDevices,
+  onUnauthorized,
   pollDevice,
   recalculateDeviceTelemetry,
   sendDailyCharts,
+  setStoredApiToken,
   updateBatteryProfile,
   updateDevice,
 } from './api/client'
@@ -34,6 +38,7 @@ import type {
   TelemetrySample,
 } from './api/types'
 import { AddDeviceModal } from './components/AddDeviceModal'
+import { ApiTokenModal } from './components/ApiTokenModal'
 import { DailyCharts } from './components/DailyCharts'
 import { DiagnosticsPanel } from './components/DiagnosticsPanel'
 import { NoTelemetryEmptyState, OnboardingEmptyState } from './components/EmptyStates'
@@ -95,6 +100,9 @@ interface LoadOptions {
 
 export default function App() {
   const [health, setHealth] = useState<HealthState>('checking')
+  const [hasApiToken, setHasApiToken] = useState<boolean>(() => getStoredApiToken() !== null)
+  const [authRequired, setAuthRequired] = useState(false)
+  const [authVersion, setAuthVersion] = useState(0)
 
   const [devices, setDevices] = useState<Device[]>([])
   const [devicesLoading, setDevicesLoading] = useState(true)
@@ -154,6 +162,8 @@ export default function App() {
   // Notices raised while switching selection (device created, device deleted) are
   // applied by the selection-change effect after it clears the previous device's state.
   const pendingNoticeRef = useRef<string | null>(null)
+
+  useEffect(() => onUnauthorized(() => setAuthRequired(true)), [])
 
   useEffect(() => {
     selectedIdRef.current = selectedId
@@ -291,25 +301,61 @@ export default function App() {
     [],
   )
 
+  const applyDevices = useCallback((list: Device[]) => {
+    setDevices(list)
+    setOnboardingError(null)
+    setSelectedId((current) => {
+      if (current && list.some((device) => device.id === current)) {
+        return current
+      }
+      return list[0]?.id ?? null
+    })
+  }, [])
+
   const loadDevices = useCallback(async () => {
     setDevicesLoading(true)
     setDevicesError(null)
     try {
       const list = await listDevices()
-      setDevices(list)
-      setOnboardingError(null)
-      setSelectedId((current) => {
-        if (current && list.some((device) => device.id === current)) {
-          return current
-        }
-        return list[0]?.id ?? null
-      })
+      applyDevices(list)
     } catch (error) {
       setDevicesError(getErrorMessage(error))
     } finally {
       setDevicesLoading(false)
     }
-  }, [])
+  }, [applyDevices])
+
+  const handleUnlockToken = useCallback(
+    async (rawToken: string): Promise<void> => {
+      const token = rawToken.trim()
+      if (!token) {
+        throw new Error('Enter an API token to continue.')
+      }
+      setStoredApiToken(token)
+      try {
+        const list = await listDevices()
+        setHasApiToken(true)
+        setAuthRequired(false)
+        setDevicesLoading(false)
+        setDevicesError(null)
+        applyDevices(list)
+        setAuthVersion((value) => value + 1)
+      } catch (error) {
+        clearStoredApiToken()
+        setHasApiToken(false)
+        throw error
+      }
+    },
+    [applyDevices],
+  )
+
+  const handleClearApiToken = useCallback(() => {
+    clearStoredApiToken()
+    setHasApiToken(false)
+    setAuthRequired(false)
+    setDevicesError(null)
+    void loadDevices()
+  }, [loadDevices])
 
   useEffect(() => {
     void checkHealth()
@@ -377,7 +423,7 @@ export default function App() {
       return
     }
     void loadDeviceData(selectedId)
-  }, [selectedId, loadDeviceData])
+  }, [selectedId, loadDeviceData, authVersion])
 
   useEffect(() => {
     if (!autoRefresh) {
@@ -917,6 +963,8 @@ export default function App() {
         onCancelDelete={handleCancelDelete}
         onConfirmDelete={() => void handleConfirmDelete()}
         deleting={deleting}
+        hasApiToken={hasApiToken}
+        onClearApiToken={handleClearApiToken}
       />
 
       <main className="page">
@@ -975,6 +1023,8 @@ export default function App() {
           onSave={handleSaveProfile}
         />
       ) : null}
+
+      {authRequired ? <ApiTokenModal onSubmit={handleUnlockToken} /> : null}
     </div>
   )
 }

@@ -32,8 +32,64 @@ function resolveApiBase(raw: string | undefined): string {
 // Docker/Nginx and Vite dev keep using the same-origin `/api/v1` proxy.
 export const API_BASE = resolveApiBase(import.meta.env.VITE_API_BASE_URL)
 
+export const API_TOKEN_STORAGE_KEY = 'volt-pulse.api-token'
+
+type UnauthorizedListener = () => void
+const unauthorizedListeners = new Set<UnauthorizedListener>()
+
+function browserStorage(): Storage | null {
+  try {
+    return typeof localStorage === 'undefined' ? null : localStorage
+  } catch {
+    return null
+  }
+}
+
+export function getStoredApiToken(): string | null {
+  try {
+    const token = browserStorage()?.getItem(API_TOKEN_STORAGE_KEY)?.trim()
+    return token ? token : null
+  } catch {
+    return null
+  }
+}
+
+export function setStoredApiToken(token: string): void {
+  try {
+    browserStorage()?.setItem(API_TOKEN_STORAGE_KEY, token.trim())
+  } catch {
+    // Storage can be unavailable in private browsing modes; the token still works in memory.
+  }
+}
+
+export function clearStoredApiToken(): void {
+  try {
+    browserStorage()?.removeItem(API_TOKEN_STORAGE_KEY)
+  } catch {
+    // Ignore unavailable storage.
+  }
+}
+
+export function onUnauthorized(listener: UnauthorizedListener): () => void {
+  unauthorizedListeners.add(listener)
+  return () => {
+    unauthorizedListeners.delete(listener)
+  }
+}
+
+function notifyUnauthorized(): void {
+  for (const listener of unauthorizedListeners) {
+    listener()
+  }
+}
+
 function apiUrl(path: string): string {
   return `${API_BASE}${path.startsWith('/') ? path : `/${path}`}`
+}
+
+function authHeaders(): Record<string, string> {
+  const token = getStoredApiToken()
+  return token ? { Authorization: `Bearer ${token}` } : {}
 }
 
 const DEFAULT_LATEST_EMPTY = 'No telemetry samples found for this device yet.'
@@ -134,6 +190,7 @@ interface RequestOptions {
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
   const headers: Record<string, string> = {
     Accept: 'application/json',
+    ...authHeaders(),
   }
   const init: RequestInit = {
     method: options.method ?? 'GET',
@@ -156,6 +213,9 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   }
 
   if (!response.ok) {
+    if (response.status === 401) {
+      notifyUnauthorized()
+    }
     throw await errorFromResponse(response)
   }
 
@@ -294,7 +354,7 @@ export async function downloadTelemetryCsv(
 
   let response: Response
   try {
-    response = await fetch(url, { headers: { Accept: 'text/csv' } })
+    response = await fetch(url, { headers: { Accept: 'text/csv', ...authHeaders() } })
   } catch (error) {
     const reason = error instanceof Error ? error.message : 'network error'
     throw new ApiError(
@@ -304,6 +364,9 @@ export async function downloadTelemetryCsv(
   }
 
   if (!response.ok) {
+    if (response.status === 401) {
+      notifyUnauthorized()
+    }
     throw await errorFromResponse(response)
   }
 

@@ -272,10 +272,10 @@ The local Docker Compose stack stays the default for development. To deploy for 
 The repository root contains `render.yaml`, which defines a free Docker web service with `rootDir: backend`, `healthCheckPath: /api/v1/health`, polling enabled, Telegram daily alerts enabled, and the Telegram bot commands enabled (`TELEGRAM_ALERT_LOCALE=uk` by default). Secrets are marked `sync: false` and must be entered in the Render dashboard:
 
 - `DATABASE_URL`: the Neon/Supabase connection string. `postgres://` and `postgresql://` are normalized to `postgresql+asyncpg://`. For hosted URLs, `sslmode` is translated to an asyncpg `ssl` connection argument and `channel_binding` is stripped safely; local Compose URLs on `postgres:5432` remain unchanged.
-- `PROVIDER_SECRET_KEY` (must not be the placeholder in production), `CORS_ORIGINS`, and the SmartESS credentials/identifiers (`SMARTESS_USERNAME`, `SMARTESS_PASSWORD`, `SMARTESS_COMPANY_KEY`, `SMARTESS_BASE_URL`, `SMARTESS_AUTH_URL`, `SMARTESS_DEVCODE`, `SMARTESS_DEVADDR`, `SMARTESS_PN`, `SMARTESS_SN`).
+- `PROVIDER_SECRET_KEY` (must not be the placeholder in production), `CORS_ORIGINS`, `API_TOKEN`, and the SmartESS credentials/identifiers (`SMARTESS_USERNAME`, `SMARTESS_PASSWORD`, `SMARTESS_COMPANY_KEY`, `SMARTESS_BASE_URL`, `SMARTESS_AUTH_URL`, `SMARTESS_DEVCODE`, `SMARTESS_DEVADDR`, `SMARTESS_PN`, `SMARTESS_SN`).
 - `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`.
 
-Set `CORS_ORIGINS` to the deployed frontend origin plus local development, for example `https://your-app.vercel.app,http://localhost:5173` (a JSON array is also accepted). The backend Docker entrypoint listens on Render's injected `$PORT` and defaults to `8000` locally, so Compose healthchecks and local ports are unchanged. `DATABASE_URL` migrations run automatically on container start.
+Set `CORS_ORIGINS` to the deployed frontend origin plus local development, for example `https://your-app.vercel.app,http://localhost:5173` (a JSON array is also accepted). Set a strong random `API_TOKEN` (for example `python -c "import secrets; print(secrets.token_urlsafe(32))"`); when configured, all `/api/v1/*` endpoints except `/api/v1/health` require `Authorization: Bearer <token>` or `X-API-Key: <token>`, while `/health` and `/api/v1/health` stay public for probes. Leave `API_TOKEN` blank to disable authentication (the local Docker default). The backend Docker entrypoint listens on Render's injected `$PORT` and defaults to `8000` locally, so Compose healthchecks and local ports are unchanged. `DATABASE_URL` migrations run automatically on container start.
 
 > **Render free-tier keep-alive:** free Render web services spin down after a period without inbound HTTP traffic. When the service sleeps, the background poller and Telegram bot poller stop too. Use an external keep-alive monitor (for example a free uptime/cron service) to request `https://<your-render-service>.onrender.com/health` every 10–14 minutes so the service stays awake. The liveness endpoint (`GET` or `HEAD /health`) does not touch the database, so it is cheap to ping.
 
@@ -287,7 +287,7 @@ Import the repository into Vercel with the project root set to `frontend`. `fron
 VITE_API_BASE_URL=https://your-render-service.onrender.com
 ```
 
-The frontend appends `/api/v1` when it is omitted (a value already ending in `/api/v1` also works). When `VITE_API_BASE_URL` is unset, the client and chart image URLs fall back to the relative `/api/v1` path used by local Vite and Nginx proxies. Keep local secrets in `.env` only; never commit them.
+The frontend appends `/api/v1` when it is omitted (a value already ending in `/api/v1` also works). When `VITE_API_BASE_URL` is unset, the client and chart image URLs fall back to the relative `/api/v1` path used by local Vite and Nginx proxies. Never put the API token in a `VITE_*` variable or commit it: when the backend returns `401`, the dashboard shows an unlock modal for the token and stores it only in the browser's `localStorage`; the header's **Log out / Clear token** button removes it. If `API_TOKEN` is disabled on the backend, no prompt appears. Keep local secrets in `.env` only; never commit them.
 
 ## Health endpoints
 
@@ -573,6 +573,7 @@ Settings are loaded by `pydantic-settings` from process environment variables, t
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR`, or `CRITICAL` (case-insensitive) |
 | `DATABASE_URL` | `postgresql+asyncpg://volt_pulse:volt_pulse_dev_password@localhost:5432/volt_pulse` | Must use a PostgreSQL async driver; validated as a PostgreSQL DSN |
 | `PROVIDER_SECRET_KEY` | `replace-with-a-long-random-secret` | Reserved secret; placeholder rejected when `APP_ENV=production` |
+| `API_TOKEN` | _(blank)_ | Optional shared API token; when set, `/api/v1/*` (except `/api/v1/health`) requires `Authorization: Bearer <token>` or `X-API-Key: <token>`. Blank disables auth. Never logged |
 | `POSTGRES_USER` | `volt_pulse` | Docker Compose only |
 | `POSTGRES_PASSWORD` | `volt_pulse_dev_password` | Docker Compose only; change outside local development |
 | `POSTGRES_DB` | `volt_pulse` | Docker Compose only |

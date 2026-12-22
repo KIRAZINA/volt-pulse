@@ -127,6 +127,9 @@ class Settings(BaseSettings):
         default_factory=lambda: list(_DEFAULT_CORS_ORIGINS)
     )
     provider_secret_key: SecretStr = Field(default=_DEFAULT_PROVIDER_SECRET_KEY)
+    # Optional shared API token. When unset or blank, API authentication is
+    # disabled. Never logged or exposed to the frontend at build time.
+    api_token: str | None = Field(default=None, alias="API_TOKEN")
     db_echo: bool = False
     polling_enabled: bool = False
     poll_interval_seconds: int = Field(default=60, ge=5)
@@ -170,6 +173,7 @@ class Settings(BaseSettings):
         "smartess_devcode",
         "smartess_pn",
         "smartess_sn",
+        "api_token",
         "telegram_bot_token",
         "telegram_chat_id",
         mode="before",
