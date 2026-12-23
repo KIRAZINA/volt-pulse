@@ -64,7 +64,36 @@ function rangeFromTs(range: TelemetryRangeKey): string {
   return new Date(Date.now() - option.hours * 3600 * 1000).toISOString()
 }
 const AUTO_REFRESH_MS = 15_000
+const DIAGNOSTICS_INTERVAL_MS = 5 * 60 * 1000 // At most once every 5 minutes
 const SELECTED_DEVICE_KEY = 'volt-pulse.selected-device'
+
+// Memory cache for immutable past-day daily reports, keyed by (deviceId, date).
+const dailyReportCache = new Map<string, DailyReport>()
+
+function dailyCacheKey(deviceId: string, date: string): string {
+  return `${deviceId}|${date}`
+}
+
+function isTodayInKyiv(dateStr: string): boolean {
+  const today = todayInTimeZone(DAILY_TZ)
+  return dateStr === today
+}
+
+function getCachedDailyReport(deviceId: string, date: string): DailyReport | null {
+  return dailyReportCache.get(dailyCacheKey(deviceId, date)) ?? null
+}
+
+async function fetchDailyReport(deviceId: string, date: string): Promise<DailyReport> {
+  const cached = isTodayInKyiv(date) ? null : getCachedDailyReport(deviceId, date)
+  if (cached) {
+    return cached
+  }
+  const report = await getDailyTelemetry(deviceId, { date, tz: DAILY_TZ })
+  if (!isTodayInKyiv(date)) {
+    dailyReportCache.set(dailyCacheKey(deviceId, date), report)
+  }
+  return report
+}
 
 function readStoredDeviceId(): string | null {
   try {
@@ -96,6 +125,10 @@ function makeMockExternalId(): string {
 
 interface LoadOptions {
   silent?: boolean
+  refreshProfile?: boolean
+  refreshDiagnostics?: boolean
+  refreshDaily?: boolean
+  liveOnly?: boolean
 }
 
 export default function App() {
@@ -171,8 +204,15 @@ function AppInner() {
   // Notices raised while switching selection (device created, device deleted) are
   // applied by the selection-change effect after it clears the previous device's state.
   const pendingNoticeRef = useRef<string | null>(null)
+  // Track whether the ApiTokenModal is currently open
+  const apiTokenModalOpenRef = useRef(false)
+  const lastDiagnosticsRefreshRef = useRef(0)
 
   useEffect(() => onUnauthorized(() => setAuthRequired(true)), [])
+
+  useEffect(() => {
+    apiTokenModalOpenRef.current = authRequired
+  }, [authRequired])
 
   useEffect(() => {
     selectedIdRef.current = selectedId
@@ -226,16 +266,33 @@ function AppInner() {
   const loadDeviceData = useCallback(
     async (deviceId: string, options: LoadOptions = {}) => {
       const silent = options.silent === true
+      const refreshProfile = options.refreshProfile === true
+      const refreshDaily = options.refreshDaily !== false
+      const liveOnly = options.liveOnly === true
       const token = dataTokenRef.current + 1
       dataTokenRef.current = token
-      const dailyToken = dailyTokenRef.current + 1
-      dailyTokenRef.current = dailyToken
       const requestedDailyDate = dailyDateRef.current
-      setDiagnosticsRefreshToken((value) => value + 1)
+      const shouldFetchDaily =
+        refreshDaily && (!liveOnly || isTodayInKyiv(requestedDailyDate))
+      const dailyToken = dailyTokenRef.current + 1
+      if (shouldFetchDaily) {
+        dailyTokenRef.current = dailyToken
+      }
+      if (options.refreshDiagnostics === true) {
+        lastDiagnosticsRefreshRef.current = Date.now()
+        setDiagnosticsRefreshToken((value) => value + 1)
+      }
       if (!silent) {
         setDataLoading(true)
         setPollError(null)
       }
+
+      const profilePromise: Promise<BatteryProfileResponse | null> = refreshProfile
+        ? getBatteryProfile(deviceId)
+        : Promise.resolve(null)
+      const dailyPromise: Promise<DailyReport | null> = shouldFetchDaily
+        ? fetchDailyReport(deviceId, requestedDailyDate)
+        : Promise.resolve(null)
 
       const [latestResult, historyResult, eventsResult, profileResult, dailyResult] =
         await Promise.allSettled([
@@ -245,8 +302,8 @@ function AppInner() {
             limit: rangeOption(rangeRef.current).limit,
           }),
           getDeviceEvents(deviceId, EVENTS_LIMIT),
-          getBatteryProfile(deviceId),
-          getDailyTelemetry(deviceId, { date: requestedDailyDate, tz: DAILY_TZ }),
+          profilePromise,
+          dailyPromise,
         ])
 
       if (dataTokenRef.current !== token) {
@@ -283,7 +340,11 @@ function AppInner() {
         setEventsError(getErrorMessage(eventsResult.reason))
       }
 
-      if (dailyTokenRef.current === dailyToken && dailyDateRef.current === requestedDailyDate) {
+      if (
+        shouldFetchDaily &&
+        dailyTokenRef.current === dailyToken &&
+        dailyDateRef.current === requestedDailyDate
+      ) {
         if (dailyResult.status === 'fulfilled') {
           setDailyReport(dailyResult.value)
           setDailyError(null)
@@ -294,11 +355,13 @@ function AppInner() {
         setDailyLoading(false)
       }
 
-      if (profileResult.status === 'fulfilled') {
-        setProfile(profileResult.value)
-        setProfileError(null)
-      } else if (!silent) {
-        setProfileError(getErrorMessage(profileResult.reason))
+      if (refreshProfile) {
+        if (profileResult.status === 'fulfilled' && profileResult.value) {
+          setProfile(profileResult.value)
+          setProfileError(null)
+        } else if (profileResult.status === 'rejected' && !silent) {
+          setProfileError(getErrorMessage(profileResult.reason))
+        }
       }
 
       // Whichever request is still current owns the loading flag — including a
@@ -431,7 +494,7 @@ function AppInner() {
       setDataLoading(false)
       return
     }
-    void loadDeviceData(selectedId)
+    void loadDeviceData(selectedId, { refreshProfile: true, refreshDiagnostics: true })
   }, [selectedId, loadDeviceData, authVersion])
 
   useEffect(() => {
@@ -441,7 +504,11 @@ function AppInner() {
     let cancelled = false
 
     const tick = async () => {
-      if (refreshingRef.current) {
+      if (
+        refreshingRef.current ||
+        document.hidden ||
+        apiTokenModalOpenRef.current
+      ) {
         return
       }
       refreshingRef.current = true
@@ -450,7 +517,11 @@ function AppInner() {
         void checkHealth()
         const deviceId = selectedIdRef.current
         if (deviceId) {
-          await loadDeviceData(deviceId, { silent: true })
+          if (Date.now() - lastDiagnosticsRefreshRef.current >= DIAGNOSTICS_INTERVAL_MS) {
+            lastDiagnosticsRefreshRef.current = Date.now()
+            setDiagnosticsRefreshToken((value) => value + 1)
+          }
+          await loadDeviceData(deviceId, { silent: true, liveOnly: true })
         }
       } finally {
         refreshingRef.current = false
@@ -460,14 +531,22 @@ function AppInner() {
       }
     }
 
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void tick()
+      }
+    }
+
     void tick()
     const timer = window.setInterval(() => {
       void tick()
     }, AUTO_REFRESH_MS)
+    document.addEventListener('visibilitychange', handleVisibilityChange)
 
     return () => {
       cancelled = true
       window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
       setRefreshing(false)
     }
   }, [autoRefresh, checkHealth, loadDeviceData])
@@ -528,7 +607,7 @@ function AppInner() {
               })
             : t('app.notice.pollStored'),
         )
-        await loadDeviceData(deviceId, { silent: true })
+        await loadDeviceData(deviceId, { silent: true, refreshDiagnostics: true })
       }
     } catch (error) {
       if (selectedIdRef.current === deviceId) {
@@ -578,8 +657,7 @@ function AppInner() {
       return
     }
     setProfileOpen(true)
-    void loadProfile(deviceId)
-  }, [loadProfile])
+  }, [])
 
   const handleSaveProfile = useCallback(
     async (payload: BatteryProfileUpdate): Promise<BatteryProfileResponse> => {
@@ -591,7 +669,7 @@ function AppInner() {
       if (selectedIdRef.current === deviceId) {
         setProfile(updated)
         setProfileError(null)
-        await loadDeviceData(deviceId, { silent: true })
+        await loadDeviceData(deviceId, { silent: true, refreshProfile: true })
       }
       return updated
     },
@@ -642,7 +720,7 @@ function AppInner() {
       setExportError(null)
       const deviceId = selectedIdRef.current
       if (deviceId) {
-        void loadDeviceData(deviceId, { silent: true })
+        void loadDeviceData(deviceId, { silent: true, refreshDaily: false })
       }
     },
     [loadDeviceData],
@@ -686,12 +764,18 @@ function AppInner() {
       if (!deviceId) {
         return
       }
+      const cached = isTodayInKyiv(next) ? null : getCachedDailyReport(deviceId, next)
+      if (cached) {
+        setDailyReport(cached)
+        setDailyError(null)
+        return
+      }
       const isCurrent = () =>
         selectedIdRef.current === deviceId &&
         dailyTokenRef.current === token &&
         dailyDateRef.current === next
       setDailyLoading(true)
-      void getDailyTelemetry(deviceId, { date: next, tz: DAILY_TZ })
+      void fetchDailyReport(deviceId, next)
         .then((report) => {
           if (isCurrent()) {
             setDailyReport(report)

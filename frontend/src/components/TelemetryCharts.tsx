@@ -9,6 +9,7 @@ import {
   YAxis,
 } from 'recharts'
 import { Activity, BatteryCharging, Download, Loader2, TrendingUp } from 'lucide-react'
+import { useMemo } from 'react'
 
 import type { TelemetryRangeKey, TelemetrySample } from '../api/types'
 import { formatChartTick, formatNumber, formatRuntime, formatTimestamp } from '../lib/format'
@@ -188,7 +189,7 @@ export function TelemetryCharts({
   exportError,
 }: ChartCardProps) {
   const { t, locale } = useI18n()
-  const { points } = buildChartPoints(history, locale)
+  const { points } = useMemo(() => buildChartPoints(history, locale), [history, locale])
   const singlePoint = points.length === 1
   const voltageName = t('charts.power.seriesVoltage')
   const currentName = t('charts.power.seriesCurrent')

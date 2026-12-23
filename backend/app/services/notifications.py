@@ -367,6 +367,25 @@ class TelegramNotifier:
         self._timeout = httpx.Timeout(timeout_seconds)
         self._transport = transport
         self._mute_state = mute_state
+        # One persistent client per notifier: reuses TCP/TLS connections instead
+        # of a fresh handshake on every sendMessage/sendPhoto call.
+        self._client: httpx.AsyncClient | None = None
+
+    def _get_client(self) -> httpx.AsyncClient:
+        """Return the shared client, creating it on first use."""
+        if self._client is None or self._client.is_closed:
+            self._client = httpx.AsyncClient(
+                timeout=self._timeout,
+                transport=self._transport,
+            )
+        return self._client
+
+    async def aclose(self) -> None:
+        """Close the shared HTTP client, if one was opened."""
+        client = self._client
+        self._client = None
+        if client is not None and not client.is_closed:
+            await client.aclose()
 
     async def notify_event(self, device: Device, event: DeviceEvent) -> bool:
         """Send ``event`` to Telegram when its type is enabled and not muted."""
@@ -418,11 +437,7 @@ class TelegramNotifier:
             data["reply_markup"] = json.dumps(reply_markup)
         files = {"photo": ("daily-chart.png", photo_bytes, "image/png")}
         try:
-            async with httpx.AsyncClient(
-                timeout=self._timeout,
-                transport=self._transport,
-            ) as client:
-                response = await client.post(url, data=data, files=files)
+            response = await self._get_client().post(url, data=data, files=files)
         except httpx.HTTPError as exc:
             logger.warning(
                 "Telegram photo upload failed",
@@ -449,11 +464,7 @@ class TelegramNotifier:
         if reply_markup is not None:
             payload["reply_markup"] = reply_markup
         try:
-            async with httpx.AsyncClient(
-                timeout=self._timeout,
-                transport=self._transport,
-            ) as client:
-                response = await client.post(url, json=payload)
+            response = await self._get_client().post(url, json=payload)
         except httpx.HTTPError as exc:
             # Never include the request URL: it embeds the bot token.
             logger.warning(

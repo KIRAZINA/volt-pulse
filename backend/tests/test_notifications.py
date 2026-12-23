@@ -257,6 +257,20 @@ async def test_telegram_notifier_handles_timeout_gracefully(
     assert TOKEN not in caplog.text
 
 
+async def test_telegram_notifier_reuses_and_closes_http_client() -> None:
+    notifier = _notifier(_transport())
+
+    await notifier.send_text("first")
+    client = notifier._client
+    assert client is not None
+    await notifier.send_text("second")
+    assert notifier._client is client
+
+    await notifier.aclose()
+    assert client.is_closed
+    assert notifier._client is None
+
+
 async def test_telegram_notifier_send_test_message() -> None:
     captured: list[httpx.Request] = []
     notifier = _notifier(_transport(captured=captured))

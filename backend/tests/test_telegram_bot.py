@@ -216,6 +216,29 @@ def test_long_poll_timeout_stays_below_http_timeout() -> None:
     )
 
 
+async def test_bot_poller_reuses_and_closes_http_client() -> None:
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        if request.url.path.endswith("/getUpdates"):
+            return httpx.Response(200, json={"ok": True, "result": []})
+        return httpx.Response(200, json={"ok": True, "result": True})
+
+    poller = _make_poller(transport=httpx.MockTransport(handler))
+
+    await poller._fetch_updates()
+    client = poller._client
+    assert client is not None
+    assert await poller.register_commands() is True
+    assert poller._client is client
+
+    await poller.aclose()
+    assert client.is_closed
+    assert poller._client is None
+    assert len(calls) == 2
+
+
 async def test_fetch_updates_reports_conflict_retry_after_and_logs_409(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

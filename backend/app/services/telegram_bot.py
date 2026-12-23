@@ -8,6 +8,7 @@ background task started from the application lifespan.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import inspect
 import re
 from collections.abc import Awaitable, Callable
@@ -411,6 +412,25 @@ class TelegramBotCommandPoller:
         self._transport = transport
         self._task: asyncio.Task[None] | None = None
         self._offset: int | None = None
+        # One persistent client for every Bot API call (getUpdates,
+        # setMyCommands, answerCallbackQuery) so connections are reused.
+        self._client: httpx.AsyncClient | None = None
+
+    def _get_client(self) -> httpx.AsyncClient:
+        """Return the shared client, creating it on first use."""
+        if self._client is None or self._client.is_closed:
+            self._client = httpx.AsyncClient(
+                timeout=httpx.Timeout(float(self._settings.telegram_timeout_seconds)),
+                transport=self._transport,
+            )
+        return self._client
+
+    async def aclose(self) -> None:
+        """Close the shared HTTP client, if one was opened."""
+        client = self._client
+        self._client = None
+        if client is not None and not client.is_closed:
+            await client.aclose()
 
     @property
     def is_running(self) -> bool:
@@ -435,17 +455,14 @@ class TelegramBotCommandPoller:
         logger.info("Telegram bot command poller started", extra={"event": "bot.started"})
 
     async def stop(self) -> None:
-        """Cancel and await the polling task."""
+        """Cancel and await the polling task, then close the HTTP client."""
         task = self._task
-        if task is None:
-            return
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
-        finally:
-            self._task = None
+        self._task = None
+        if task is not None:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+        await self.aclose()
         logger.info("Telegram bot command poller stopped", extra={"event": "bot.stopped"})
 
     def _locale(self) -> str:
@@ -466,11 +483,8 @@ class TelegramBotCommandPoller:
         commands = build_bot_commands(self._locale())
         payload = {"commands": commands}
         try:
-            async with httpx.AsyncClient(
-                timeout=httpx.Timeout(float(self._settings.telegram_timeout_seconds)),
-                transport=self._transport,
-            ) as client:
-                response = await client.post(url, json=payload)
+            client = self._get_client()
+            response = await client.post(url, json=payload)
         except httpx.HTTPError as exc:
             logger.warning(
                 "Telegram setMyCommands request failed",
@@ -619,11 +633,8 @@ class TelegramBotCommandPoller:
             float(poll_timeout) + 5.0,
         )
         try:
-            async with httpx.AsyncClient(
-                timeout=httpx.Timeout(request_timeout),
-                transport=self._transport,
-            ) as client:
-                response = await client.get(url, params=params)
+            client = self._get_client()
+            response = await client.get(url, params=params, timeout=httpx.Timeout(request_timeout))
         except httpx.HTTPError as exc:
             logger.warning(
                 "Telegram getUpdates failed",
@@ -676,11 +687,8 @@ class TelegramBotCommandPoller:
         if text:
             payload["text"] = text[:200]
         try:
-            async with httpx.AsyncClient(
-                timeout=httpx.Timeout(float(self._settings.telegram_timeout_seconds)),
-                transport=self._transport,
-            ) as client:
-                response = await client.post(url, json=payload)
+            client = self._get_client()
+            response = await client.post(url, json=payload)
         except httpx.HTTPError as exc:
             logger.warning(
                 "Telegram answerCallbackQuery request failed",

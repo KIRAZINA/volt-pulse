@@ -12,7 +12,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from app.api.v1.deps import DbSession, get_device_or_404
 from app.core.locale import resolve_locale
 from app.domain.daily import parse_timezone, today_in
-from app.services.chart_render import render_daily_png
+from app.services.chart_render import render_daily_png_cached
 from app.services.daily_delivery import load_daily_report
 
 router = APIRouter(tags=["charts"])
@@ -58,7 +58,7 @@ async def get_daily_chart_png(
     )
     target_day = day if day is not None else today_in(resolved_tz)
     report = await load_daily_report(db, device_id, target_day, tz)
-    png = await asyncio.to_thread(render_daily_png, report, resolved_locale)
+    png = await asyncio.to_thread(render_daily_png_cached, report, resolved_locale)
     return Response(
         content=png,
         media_type="image/png",

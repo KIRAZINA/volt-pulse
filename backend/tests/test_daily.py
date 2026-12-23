@@ -13,6 +13,7 @@ from PIL import ImageFont
 from app.domain.daily import (
     MAX_SEGMENT_GAP_SECONDS,
     DailyAggregator,
+    DailyReport,
     DailySample,
     local_day_bounds,
     parse_timezone,
@@ -23,8 +24,10 @@ from app.services.chart_render import (
     _grid_bands,
     _split_series,
     _time_fraction,
+    clear_render_cache,
     font_supports_cyrillic,
     render_daily_png,
+    render_daily_png_cached,
 )
 from app.services.notifications import format_daily_caption
 
@@ -350,6 +353,63 @@ def test_png_renderer_handles_empty_day() -> None:
     png = render_daily_png(report, "uk")
 
     assert png[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+def test_cached_chart_reuses_render_until_samples_change(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clear_render_cache()
+    calls: list[tuple[str, str | None]] = []
+
+    def fake_render(report: DailyReport, locale: str | None = None) -> bytes:
+        calls.append((report.device_id, locale))
+        return b"png"
+
+    monkeypatch.setattr(chart_render, "render_daily_png", fake_render)
+    first = DailyAggregator.build("dev-1", DAY, KYIV, [_sample(hours=0)])
+    updated = DailyAggregator.build("dev-1", DAY, KYIV, [_sample(hours=0), _sample(hours=1)])
+
+    assert render_daily_png_cached(first, "en") == b"png"
+    assert render_daily_png_cached(first, "en") == b"png"
+    assert len(calls) == 1
+
+    assert render_daily_png_cached(updated, "en") == b"png"
+    assert len(calls) == 2
+    clear_render_cache()
+
+
+def test_cached_chart_is_bounded_lru(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clear_render_cache()
+    calls: list[str] = []
+
+    def fake_render(report: DailyReport, locale: str | None = None) -> bytes:
+        device_id = report.device_id
+        calls.append(device_id)
+        return device_id.encode()
+
+    monkeypatch.setattr(chart_render, "render_daily_png", fake_render)
+    reports = [
+        DailyAggregator.build(f"dev-{index}", DAY, KYIV, [_sample(hours=0)]) for index in range(33)
+    ]
+
+    for report in reports:
+        render_daily_png_cached(report, "en")
+    assert len(calls) == 33
+
+    # dev-0 was evicted by the 33rd insert; dev-1 is still cached.
+    render_daily_png_cached(reports[1], "en")
+    assert len(calls) == 33
+    render_daily_png_cached(reports[0], "en")
+    assert len(calls) == 34
+
+    # Touching dev-1 made it most-recently-used, so dev-2 is evicted instead.
+    render_daily_png_cached(reports[1], "en")
+    assert len(calls) == 34
+    render_daily_png_cached(reports[2], "en")
+    assert len(calls) == 35
+    clear_render_cache()
 
 
 def test_png_renderer_handles_percent_only_day() -> None:

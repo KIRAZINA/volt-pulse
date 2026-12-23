@@ -108,7 +108,6 @@ export interface TelemetrySample {
   mode: InverterMode
   calc_soc: number | null
   soc_method: SoCMethod | null
-  raw_payload: Record<string, unknown>
 }
 
 export interface LatestTelemetryResponse {

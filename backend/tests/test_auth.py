@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import logging
 from collections.abc import AsyncIterator
-from uuid import uuid4
+from datetime import UTC, datetime, timedelta
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi import FastAPI
@@ -12,6 +13,7 @@ from httpx import ASGITransport, AsyncClient
 
 from app.core.config import Settings
 from app.core.db import get_db
+from app.db.models import TelemetrySample
 from app.main import create_app
 from tests.fakes import FakeAsyncSession, FakeDatabase
 
@@ -239,3 +241,55 @@ async def test_cors_preflight_is_public_and_401_keeps_cors_headers() -> None:
     assert preflight.headers.get("access-control-allow-origin") == origin
     assert unauthorized.status_code == 401
     assert unauthorized.headers.get("access-control-allow-origin") == origin
+
+
+async def test_gzip_preserves_cors_headers_for_authenticated_large_response() -> None:
+    origin = "https://volt-pulse.vercel.app"
+    app = create_app(Settings(_env_file=None, cors_origins=origin, API_TOKEN=API_TOKEN))
+    database = FakeDatabase()
+    _install_fake_db(app, database)
+    auth_headers = {"Authorization": f"Bearer {API_TOKEN}"}
+
+    async with _client(app) as client:
+        device = await _create_device(client, headers=auth_headers)
+        device_id = UUID(str(device["id"]))
+        base = datetime(2025, 3, 1, 12, 0, tzinfo=UTC)
+        for index in range(40):
+            sample = TelemetrySample(
+                id=index + 1,
+                device_id=device_id,
+                timestamp=base + timedelta(minutes=index),
+                is_online=True,
+                grid_voltage=None,
+                grid_frequency=None,
+                load_watts=None,
+                load_percent=None,
+                pv_voltage=None,
+                pv_watts=None,
+                battery_voltage=12.0 + index * 0.01,
+                battery_current=-5.0,
+                battery_power=-60.0,
+                raw_soc=50.0,
+                temperature=25.0,
+                mode="battery",
+                calc_soc=50.0,
+                soc_method="ocv_init",
+                raw_payload={"seed": index},
+            )
+            database.state.telemetry_samples.append(sample)
+        database.state.next_telemetry_id = 41
+
+        response = await client.get(
+            f"/api/v1/devices/{device_id}/telemetry",
+            params={"limit": 40},
+            headers={
+                **auth_headers,
+                "Origin": origin,
+                "Accept-Encoding": "gzip",
+            },
+        )
+
+    assert response.status_code == 200
+    assert response.headers.get("content-encoding") == "gzip"
+    assert response.headers.get("access-control-allow-origin") == origin
+    assert len(response.json()) == 40

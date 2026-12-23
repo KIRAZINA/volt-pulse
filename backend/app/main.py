@@ -9,6 +9,7 @@ from typing import Any, Literal
 
 from fastapi import FastAPI, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -94,10 +95,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     finally:
         if bot_poller is not None:
             await bot_poller.stop()
+            await bot_poller.aclose()
         app.state.bot_poller = None
         if poller is not None:
             await poller.stop()
         app.state.poller = None
+        aclose_notifier = getattr(notifier, "aclose", None)
+        if callable(aclose_notifier):
+            await aclose_notifier()
         await dispose_engine()
         logger.info("volt-pulse API stopped", extra={"event": "app.shutdown"})
 
@@ -304,6 +309,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             allow_methods=["*"],
             allow_headers=["Accept", "Authorization", "Content-Type", "X-API-Key"],
         )
+
+    # Added last so it is outermost: large JSON payloads (telemetry history,
+    # diagnostics, daily reports) are compressed while CORS and auth headers
+    # pass through untouched.
+    application.add_middleware(GZipMiddleware, minimum_size=1024)
 
     @application.get(
         "/health",

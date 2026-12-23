@@ -35,7 +35,6 @@ class TelemetrySampleRead(BaseModel):
     mode: InverterMode
     calc_soc: float | None
     soc_method: SoCMethod | None
-    raw_payload: dict[str, Any]
 
 
 class DeviceEventRead(BaseModel):

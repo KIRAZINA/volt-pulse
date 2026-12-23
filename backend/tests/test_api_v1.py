@@ -488,7 +488,9 @@ async def test_latest_telemetry_returns_sample_and_runtime_hours(
     body = response.json()
     assert body["sample"]["id"] == 1
     assert body["sample"]["calc_soc"] == pytest.approx(50.0)
-    assert body["sample"]["raw_payload"] == {"seed": 1}
+    # raw_payload is intentionally omitted from the API response to keep
+    # history payloads small; the column itself stays in the database.
+    assert "raw_payload" not in body["sample"]
     # Default AGM 12 V, 100 Ah, 50% at -10 A -> 5 hours.
     assert body["runtime_hours"] == pytest.approx(5.0)
     assert body["estimated_charge_minutes"] is None
@@ -595,7 +597,7 @@ async def test_manual_poll_persists_and_returns_sample(
     assert body["sample"]["mode"] == "grid"
     assert body["sample"]["soc_method"] == "ocv_init"
     assert body["sample"]["calc_soc"] is not None
-    assert body["sample"]["raw_payload"]["cycle_phase"] == "charge"
+    assert "raw_payload" not in body["sample"]
     assert body["runtime_hours"] is None
     assert body["events"] == []
     assert len(fake_db.state.telemetry_samples) == 1
@@ -1349,3 +1351,48 @@ async def test_daily_chart_png_returns_404_for_unknown_device(
     response = await client.get(f"/api/v1/devices/{missing_id}/charts/daily.png")
 
     assert response.status_code == 404
+
+
+async def test_large_json_response_is_gzip_compressed(
+    client: AsyncClient,
+    fake_db: FakeDatabase,
+) -> None:
+    """Responses over the 1 KB threshold are gzip-encoded when the client asks."""
+    device = await _create_device(client, external_device_id="gzip-001")
+    device_id = UUID(str(device["id"]))
+    base = datetime(2025, 3, 1, 12, 0, tzinfo=UTC)
+    for index in range(40):
+        _seed_sample(
+            fake_db,
+            sample_id=index + 1,
+            device_id=device_id,
+            timestamp=base + timedelta(minutes=index),
+            voltage=12.0 + index * 0.01,
+        )
+
+    response = await client.get(
+        f"/api/v1/devices/{device_id}/telemetry",
+        params={"limit": 40},
+        headers={"Accept-Encoding": "gzip"},
+    )
+
+    assert response.status_code == 200
+    assert response.headers.get("content-encoding") == "gzip"
+    # httpx transparently decompresses; the payload is still valid JSON.
+    assert len(response.json()) == 40
+    assert response.headers.get("vary", "").lower().find("accept-encoding") >= 0
+
+
+async def test_small_json_response_is_not_gzip_compressed(
+    client: AsyncClient,
+    fake_db: FakeDatabase,
+) -> None:
+    """Responses under the 1 KB threshold skip compression."""
+    device = await _create_device(client, external_device_id="gzip-small")
+    response = await client.get(
+        f"/api/v1/devices/{device['id']}/profile",
+        headers={"Accept-Encoding": "gzip"},
+    )
+
+    assert response.status_code == 200
+    assert response.headers.get("content-encoding") is None

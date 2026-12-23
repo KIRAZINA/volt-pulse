@@ -8,6 +8,7 @@ shaded grid-on / outage bands below. All text is localized in ``en`` or ``uk``.
 from __future__ import annotations
 
 import io
+from collections import OrderedDict
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
@@ -550,8 +551,52 @@ def render_daily_png(report: DailyReport, locale: str | None = None) -> bytes:
     )
 
     buffer = io.BytesIO()
-    image.save(buffer, format="PNG")
+    image.save(buffer, format="PNG", compress_level=1)
     return buffer.getvalue()
+
+
+def _report_cache_key(report: DailyReport, locale: str | None) -> tuple[object, ...]:
+    """Build a cache key that changes whenever the rendered chart would.
+
+    A past day is immutable, so its key never changes and the PNG is reused.
+    Today's key includes the sample count and newest timestamp, so a new poll
+    invalidates it automatically.
+    """
+    last_timestamp = report.points[-1].timestamp if report.points else None
+    return (
+        report.device_id,
+        report.day,
+        normalize_locale(locale),
+        report.timezone,
+        report.sample_count,
+        last_timestamp,
+    )
+
+
+# Bounded dict cache: the report holds a list of points, so it cannot be part
+# of an lru_cache key; the key tuple is hashable and the value is the PNG.
+_RENDER_CACHE: OrderedDict[tuple[object, ...], bytes] = OrderedDict()
+_RENDER_CACHE_MAX = 32
+
+
+def render_daily_png_cached(report: DailyReport, locale: str | None = None) -> bytes:
+    """Return the daily chart PNG, reusing a bounded LRU cache when unchanged."""
+    key = _report_cache_key(report, locale)
+    cached = _RENDER_CACHE.get(key)
+    if cached is not None:
+        _RENDER_CACHE.move_to_end(key)
+        return cached
+    png = render_daily_png(report, locale)
+    _RENDER_CACHE[key] = png
+    _RENDER_CACHE.move_to_end(key)
+    if len(_RENDER_CACHE) > _RENDER_CACHE_MAX:
+        _RENDER_CACHE.popitem(last=False)
+    return png
+
+
+def clear_render_cache() -> None:
+    """Drop every cached PNG (used by tests)."""
+    _RENDER_CACHE.clear()
 
 
 def _shade_band(

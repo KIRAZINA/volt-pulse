@@ -31,7 +31,6 @@ function telemetry(
       mode: 'grid',
       calc_soc: soc,
       soc_method: 'coulomb',
-      raw_payload: {},
     },
     runtime_hours: runtime,
     estimated_charge_minutes: charge,

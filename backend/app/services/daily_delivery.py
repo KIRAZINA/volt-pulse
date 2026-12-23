@@ -22,7 +22,7 @@ from app.domain.daily import (
     parse_timezone,
     today_in,
 )
-from app.services.chart_render import render_daily_png
+from app.services.chart_render import render_daily_png_cached as render_daily_png
 from app.services.notifications import EventNotifier, format_daily_caption
 
 logger = get_logger(__name__)
