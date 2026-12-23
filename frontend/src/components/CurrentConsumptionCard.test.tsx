@@ -24,12 +24,13 @@ describe('CurrentConsumptionCard', () => {
     expect(markup).not.toContain('consumption-card-fallback')
   })
 
-  it('falls back to — W with a load percentage note when watts are missing', () => {
+  it('falls back to — W with a single load percentage note when watts are missing', () => {
     vi.stubGlobal('navigator', { language: 'en-US', languages: ['en-US'] })
     const markup = render(null, 42)
+    const note = 'Power not reported · load 42.0%'
     expect(markup).toContain('—')
     expect(markup).toContain('W')
-    expect(markup).toContain('Power not reported · load 42.0%')
+    expect(markup.split(note)).toHaveLength(2)
     expect(markup).toContain('consumption-card-fallback')
   })
 

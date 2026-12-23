@@ -87,9 +87,11 @@ _NON_AUTH_ACTION_HINTS = (
 )
 
 _NUMBER_PATTERN = re.compile(r"[-+]?\d+(?:\.\d+)?")
+_KILOWATT_PATTERN = re.compile(r"(?<![a-z])k(?:ilo)?w(?:att)?s?(?![a-z])")
 _UNIT_SUFFIX_PATTERN = re.compile(r"\([^)]*\)|\[[^\]]*\]")
 _NON_ALNUM_PATTERN = re.compile(r"[^a-z0-9]+")
 _ID_PAIR_SPLIT = re.compile(r"[|&]")
+_POWER_CANONICALS = frozenset({"load_watts", "pv_watts"})
 
 _LABEL_KEYS = (
     "title",
@@ -126,15 +128,26 @@ _FIELD_ALIASES: dict[str, tuple[str, ...]] = {
     ),
     "load_watts": (
         "ac output active power",
+        "ac outputactive power",
+        "ac output activepower",
+        "ac outputactivepower",
+        "acoutputactivepower",
         "output active power",
+        "outputactive power",
+        "output activepower",
+        "outputactivepower",
         "load active power",
+        "loadactive power",
         "ac output power",
+        "ac outputpower",
         "output power",
-        "load power",
-        "load watts",
-        "active power",
-        "loadpower",
         "outputpower",
+        "load power",
+        "loadpower",
+        "load watts",
+        "loadwatts",
+        "active power",
+        "activepower",
     ),
     "load_percent": (
         "load percent",
@@ -286,6 +299,16 @@ def parse_number(value: object) -> float | None:
             return None
         return number if math.isfinite(number) else None
     return None
+
+
+def parse_power_watts(value: object) -> float | None:
+    """Parse a power reading and normalize ``kW`` strings to watts."""
+    number = parse_number(value)
+    if number is None:
+        return None
+    if isinstance(value, str) and _KILOWATT_PATTERN.search(value.lower()):
+        number *= 1000.0
+    return number if math.isfinite(number) else None
 
 
 def parse_mode_flag(raw: object) -> InverterMode | None:
@@ -473,15 +496,35 @@ def _record_value(out: dict[str, object], label: str, value: object) -> None:
         out.setdefault(normalized, value)
 
 
+def _record_value_with_unit(
+    out: dict[str, object], label: str, value: object, unit: object
+) -> None:
+    if (
+        isinstance(unit, str)
+        and unit.strip()
+        and isinstance(value, str | int | float)
+        and not isinstance(value, bool)
+    ):
+        unit_text = unit.strip()
+        if isinstance(value, str):
+            value_text = value.strip()
+            if value_text and unit_text.lower() not in value_text.lower():
+                value = f"{value_text} {unit_text}"
+        else:
+            value = f"{value} {unit_text}"
+    _record_value(out, label, value)
+
+
 def _collect_fields(node: object, out: dict[str, object]) -> None:
     """Flatten arbitrary vendor payload structures into normalized label -> value."""
     if isinstance(node, Mapping):
         label = _clean_text(_first_mapping_value(node, _LABEL_KEYS))
         if label is not None:
+            unit = _first_mapping_value(node, ("unit", "units"))
             for value_key in _VALUE_KEYS:
                 candidate = _first_mapping_value(node, (value_key,))
                 if candidate is not None and not isinstance(candidate, Mapping | list | tuple):
-                    _record_value(out, label, candidate)
+                    _record_value_with_unit(out, label, candidate, unit)
                     break
         for raw_key, raw_value in node.items():
             if not isinstance(raw_key, str):
@@ -517,7 +560,10 @@ def _number_from_sources(
     minimum: float | None = 0.0,
     clamp_max: float | None = None,
 ) -> float | None:
-    number = parse_number(_lookup_field(sources, canonical))
+    raw_value = _lookup_field(sources, canonical)
+    number = (
+        parse_power_watts(raw_value) if canonical in _POWER_CANONICALS else parse_number(raw_value)
+    )
     if number is None:
         return None
     if minimum is not None and number < minimum:

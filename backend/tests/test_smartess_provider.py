@@ -30,6 +30,7 @@ from app.providers.smartess import (
     generate_salt,
     infer_inverter_mode,
     parse_external_device_id,
+    parse_power_watts,
     sanitize_payload,
 )
 from app.services.telemetry import TelemetryService
@@ -850,6 +851,182 @@ async def test_fetch_latest_handles_missing_optional_fields_and_flow_failure() -
     assert snapshot.raw_payload["energy_flow"] is None
     assert snapshot.raw_payload["energy_flow_skipped"] is True
     assert snapshot.raw_payload["mode_flag"] == "Battery mode"
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (640, 640.0),
+        ("640", 640.0),
+        ("640 W", 640.0),
+        ("0.64 kW", 640.0),
+        ("1.25 kilowatts", 1250.0),
+        ("--", None),
+        (None, None),
+    ],
+)
+def test_parse_power_watts_handles_units(raw: object, expected: float | None) -> None:
+    parsed = parse_power_watts(raw)
+    if expected is None:
+        assert parsed is None
+    else:
+        assert parsed == pytest.approx(expected)
+
+
+async def test_fetch_latest_parses_compact_ac_output_power_in_modern_pars_groups() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            return _modern_auth_ok(token="tok-power", secret="sec-power")
+        action = request.url.params.get("action")
+        if action == LAST_DATA_ACTION:
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "success": True,
+                    "message": None,
+                    "data": {
+                        "gts": "2026-12-20T12:00:00Z",
+                        "pars": {
+                            "gd_": [
+                                {
+                                    "id": "gd_grid_voltage",
+                                    "par": "Grid voltage",
+                                    "unit": "V",
+                                    "val": "230.0",
+                                },
+                            ],
+                            "pv_": [
+                                {
+                                    "id": "pv_output_power",
+                                    "par": "PV Charging power",
+                                    "unit": "W",
+                                    "val": "100",
+                                },
+                            ],
+                            "bt_": [
+                                {
+                                    "id": "bt_battery_voltage",
+                                    "par": "Battery voltage",
+                                    "unit": "V",
+                                    "val": "52.0",
+                                },
+                                {
+                                    "id": "bt_charging_current",
+                                    "par": "Battery charging current",
+                                    "unit": "A",
+                                    "val": "0",
+                                },
+                                {
+                                    "id": "bt_discharge_current",
+                                    "par": "Battery discharge current",
+                                    "unit": "A",
+                                    "val": "0",
+                                },
+                            ],
+                            "bc_": [
+                                {
+                                    "id": "bc_load_percent",
+                                    "par": "Output load percent",
+                                    "unit": "%",
+                                    "val": "5.0",
+                                },
+                                {
+                                    "id": "ac_outputactivepower",
+                                    "par": "Ac outputactive power",
+                                    "unit": "kW",
+                                    "val": "0.42",
+                                },
+                            ],
+                        },
+                    },
+                },
+            )
+        raise AssertionError(f"unexpected action {action}")
+
+    provider = _make_provider(handler, smartess_auth_url="https://auth.example.test/authSource")
+    session = await provider.authenticate(dict(_credentials()))
+    snapshot = await provider.fetch_latest(session, DEVICE)
+
+    assert snapshot.load_watts == pytest.approx(420.0)
+    assert snapshot.load_percent == pytest.approx(5.0)
+    assert snapshot.raw_payload["energy_flow"] is None
+
+
+async def test_fetch_latest_parses_energy_flow_power_case_and_whitespace_insensitive() -> None:
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        action = request.url.params.get("action") or ""
+        calls.append(action)
+        if action == AUTH_ACTION:
+            return _auth_ok(token="tok-flow-power", secret="sec-flow-power")
+        if action == LAST_DATA_ACTION:
+            return httpx.Response(
+                200,
+                json={
+                    "err": 0,
+                    "dat": {
+                        "Grid voltage": "230.0 V",
+                        "PV power": "100 W",
+                        "Battery voltage": "52.0 V",
+                    },
+                },
+            )
+        if action == ENERGY_FLOW_ACTION:
+            return httpx.Response(
+                200,
+                json={
+                    "err": 0,
+                    "dat": {
+                        "Ac  Output   Active Power": "0.56 kW",
+                    },
+                },
+            )
+        raise AssertionError(f"unexpected action {action}")
+
+    provider = _make_provider(handler)
+    session = await provider.authenticate(dict(_credentials()))
+    snapshot = await provider.fetch_latest(session, DEVICE)
+
+    assert calls == [AUTH_ACTION, LAST_DATA_ACTION, ENERGY_FLOW_ACTION]
+    assert snapshot.load_watts == pytest.approx(560.0)
+    assert snapshot.raw_payload["energy_flow"] == {"Ac  Output   Active Power": "0.56 kW"}
+
+
+async def test_fetch_latest_keeps_load_watts_none_when_ac_output_power_is_absent() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        action = request.url.params.get("action")
+        if action == AUTH_ACTION:
+            return _auth_ok(token="tok-absent", secret="sec-absent")
+        if action == LAST_DATA_ACTION:
+            return httpx.Response(
+                200,
+                json={
+                    "err": 0,
+                    "dat": {
+                        "Grid voltage": "230.0",
+                        "PV power": "200",
+                        "Battery voltage": "52.0",
+                        "Battery charging current": "0",
+                        "Battery discharge current": "0",
+                        "Output load percent": "5.0",
+                    },
+                },
+            )
+        if action == ENERGY_FLOW_ACTION:
+            return httpx.Response(
+                200,
+                json={"err": 0, "dat": {"Grid voltage": "230.0", "PV power": "200"}},
+            )
+        raise AssertionError(f"unexpected action {action}")
+
+    provider = _make_provider(handler)
+    session = await provider.authenticate(dict(_credentials()))
+    snapshot = await provider.fetch_latest(session, DEVICE)
+
+    assert snapshot.load_watts is None
+    assert snapshot.load_percent == pytest.approx(5.0)
 
 
 async def test_fetch_latest_parses_modern_pars_groups() -> None:

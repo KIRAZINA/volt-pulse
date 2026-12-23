@@ -53,9 +53,6 @@ export function CurrentConsumptionCard({ loadPowerW, loadPct }: CurrentConsumpti
           </span>
           <span className="consumption-unit">{t('unit.w')}</span>
         </div>
-        {!hasWatts ? (
-          <p className="consumption-note">{note}</p>
-        ) : null}
       </div>
     </article>
   )
