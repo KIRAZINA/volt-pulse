@@ -1,14 +1,26 @@
 import type { ReactNode } from 'react'
 import {
+  Area,
   CartesianGrid,
+  ComposedChart,
   Line,
   LineChart,
+  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from 'recharts'
-import { Activity, BatteryCharging, Download, Loader2, TrendingUp } from 'lucide-react'
+import {
+  Activity,
+  BatteryCharging,
+  Download,
+  Gauge,
+  House,
+  Loader2,
+  Plug,
+  TrendingUp,
+} from 'lucide-react'
 import { useMemo } from 'react'
 
 import type { TelemetryRangeKey, TelemetrySample } from '../api/types'
@@ -26,6 +38,10 @@ interface ChartPoint {
   rawSoc: number | null
   batteryVoltage: number
   batteryCurrent: number
+  loadWatts: number | null
+  loadPercent: number | null
+  gridVoltage: number | null
+  gridFrequency: number | null
 }
 
 const CHART_COLORS = {
@@ -33,6 +49,11 @@ const CHART_COLORS = {
   rawSoc: '#a78bfa',
   voltage: '#2dd4bf',
   current: '#fbbf24',
+  loadWatts: '#38bdf8',
+  loadPercent: '#fb923c',
+  gridVoltage: '#34d399',
+  gridFrequency: '#a78bfa',
+  zeroLine: '#587291',
   grid: '#1b2940',
   axis: '#263a55',
   tick: '#8fa3bf',
@@ -79,14 +100,36 @@ function buildChartPoints(
       rawSoc: sample.raw_soc,
       batteryVoltage: sample.battery_voltage,
       batteryCurrent: sample.battery_current,
+      loadWatts: sample.load_watts,
+      loadPercent: sample.load_percent,
+      gridVoltage: sample.grid_voltage,
+      gridFrequency: sample.grid_frequency,
     }
   })
   return { points, multiDay }
 }
 
-type TooltipValue = number | string | ReadonlyArray<number | string> | undefined
+type TooltipValue =
+  | number
+  | string
+  | ReadonlyArray<number | string>
+  | null
+  | undefined
 
 type TooltipName = number | string | undefined
+
+interface TooltipUnitSpec {
+  unit: string
+  digits: number
+}
+
+function formatTooltipLabel(name: TooltipName, locale: Locale): string {
+  return name === undefined ? translate(locale, 'charts.tooltip.value') : String(name)
+}
+
+function formatMissingTooltipValue(value: TooltipValue): string {
+  return value === null || value === undefined ? '—' : String(value)
+}
 
 function formatSocTooltip(
   value: TooltipValue,
@@ -97,27 +140,28 @@ function formatSocTooltip(
   if (typeof value === 'number') {
     return [`${formatNumber(value, 1, '—', locale)}%`, label]
   }
-  if (value === undefined) {
-    return ['—', label]
-  }
-  return [String(value), label]
+  return [formatMissingTooltipValue(value), label]
 }
 
-function formatPowerTooltip(
+function formatUnitTooltip(
   value: TooltipValue,
   name: TooltipName,
   locale: Locale,
-  voltageName: string,
+  specs: Readonly<Record<string, TooltipUnitSpec>>,
 ): [string, string] {
-  const label = name === undefined ? translate(locale, 'charts.tooltip.value') : String(name)
-  if (typeof value !== 'number') {
-    return [value === undefined ? '—' : String(value), label]
+  const label = formatTooltipLabel(name, locale)
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return [formatMissingTooltipValue(value), label]
   }
-  const unit =
-    label === voltageName
-      ? translate(locale, 'unit.v')
-      : translate(locale, 'unit.a')
-  return [`${formatNumber(value, 2, '—', locale)} ${unit}`, label]
+  const spec = specs[label] ?? { unit: '', digits: 1 }
+  const formatted = formatNumber(value, spec.digits, '—', locale)
+  if (!spec.unit) {
+    return [formatted, label]
+  }
+  if (spec.unit === '%') {
+    return [`${formatted}%`, label]
+  }
+  return [`${formatted} ${spec.unit}`, label]
 }
 
 interface ChartCardProps {
@@ -133,11 +177,25 @@ interface ChartCardProps {
   exportError: string | null
 }
 
+function TimeXAxis() {
+  return (
+    <XAxis
+      dataKey="timeLabel"
+      tick={{ fill: CHART_COLORS.tick, fontSize: 11 }}
+      axisLine={{ stroke: CHART_COLORS.axis }}
+      tickLine={false}
+      minTickGap={28}
+      tickMargin={10}
+    />
+  )
+}
+
 function ChartFrame({
   icon,
   title,
   subtitle,
   legend,
+  caption,
   note,
   children,
 }: {
@@ -145,6 +203,7 @@ function ChartFrame({
   title: string
   subtitle: string
   legend: ReactNode
+  caption: string
   note?: string | null
   children: ReactNode
 }) {
@@ -163,6 +222,7 @@ function ChartFrame({
         <div className="chart-legend">{legend}</div>
       </header>
       <div className="chart-body">{children}</div>
+      <p className="chart-caption">{caption}</p>
       {note ? <p className="chart-note">{note}</p> : null}
     </article>
   )
@@ -187,6 +247,36 @@ export function TelemetryCharts({
   const currentName = t('charts.power.seriesCurrent')
   const calculatedName = t('charts.soc.legendCalculated')
   const rawName = t('charts.soc.legendRaw')
+  const loadWattsName = t('charts.load.seriesWatts')
+  const loadPercentName = t('charts.load.seriesPercent')
+  const batteryVoltageName = t('charts.battery.seriesVoltage')
+  const batteryCurrentName = t('charts.battery.seriesCurrent')
+  const gridVoltageName = t('charts.grid.seriesVoltage')
+  const gridFrequencyName = t('charts.grid.seriesFrequency')
+
+  const loadTooltipSpecs: Readonly<Record<string, TooltipUnitSpec>> = {
+    [loadWattsName]: { unit: t('unit.w'), digits: 0 },
+    [loadPercentName]: { unit: '%', digits: 1 },
+  }
+  const batteryTooltipSpecs: Readonly<Record<string, TooltipUnitSpec>> = {
+    [batteryVoltageName]: { unit: t('unit.v'), digits: 2 },
+    [batteryCurrentName]: { unit: t('unit.a'), digits: 2 },
+  }
+  const gridTooltipSpecs: Readonly<Record<string, TooltipUnitSpec>> = {
+    [gridVoltageName]: { unit: t('unit.v'), digits: 1 },
+    [gridFrequencyName]: { unit: t('unit.hz'), digits: 2 },
+  }
+
+  const chartFallback = historyError ? (
+    <div className="chart-state chart-state-error">
+      <span>{historyError}</span>
+      <button type="button" className="btn btn-secondary btn-sm" onClick={onRetry}>
+        {t('common.retry')}
+      </button>
+    </div>
+  ) : points.length === 0 ? (
+    <div className="chart-state">{t('charts.empty')}</div>
+  ) : null
 
   const latestNote = latest
     ? runtimeHours !== null && runtimeHours !== undefined
@@ -243,6 +333,7 @@ export function TelemetryCharts({
           icon={<BatteryCharging size={17} />}
           title={t('charts.soc.title')}
           subtitle={t('charts.soc.subtitle')}
+          caption={t('charts.soc.caption')}
           legend={
             <>
               <span className="legend-item">
@@ -257,27 +348,11 @@ export function TelemetryCharts({
           }
           note={singlePoint ? t('charts.soc.singlePoint') : null}
         >
-          {historyError ? (
-            <div className="chart-state chart-state-error">
-              <span>{historyError}</span>
-              <button type="button" className="btn btn-secondary btn-sm" onClick={onRetry}>
-                {t('common.retry')}
-              </button>
-            </div>
-          ) : points.length === 0 ? (
-            <div className="chart-state">{t('charts.empty')}</div>
-          ) : (
+          {chartFallback ?? (
             <ResponsiveContainer width="100%" height={282}>
               <LineChart data={points} margin={{ top: 10, right: 16, left: -8, bottom: 0 }}>
                 <CartesianGrid stroke={CHART_COLORS.grid} strokeDasharray="3 5" vertical={false} />
-                <XAxis
-                  dataKey="timeLabel"
-                  tick={{ fill: CHART_COLORS.tick, fontSize: 11 }}
-                  axisLine={{ stroke: CHART_COLORS.axis }}
-                  tickLine={false}
-                  minTickGap={28}
-                  tickMargin={10}
-                />
+                <TimeXAxis />
                 <YAxis
                   domain={[0, 100]}
                   ticks={[0, 25, 50, 75, 100]}
@@ -330,6 +405,7 @@ export function TelemetryCharts({
           icon={<TrendingUp size={17} />}
           title={t('charts.power.title')}
           subtitle={t('charts.power.subtitle')}
+          caption={t('charts.power.caption')}
           legend={
             <>
               <span className="legend-item">
@@ -344,27 +420,196 @@ export function TelemetryCharts({
           }
           note={latestNote}
         >
-          {historyError ? (
-            <div className="chart-state chart-state-error">
-              <span>{historyError}</span>
-              <button type="button" className="btn btn-secondary btn-sm" onClick={onRetry}>
-                {t('common.retry')}
-              </button>
-            </div>
-          ) : points.length === 0 ? (
-            <div className="chart-state">{t('charts.empty')}</div>
-          ) : (
+          {chartFallback ?? (
+            <>
+              <ResponsiveContainer width="100%" height={282}>
+                <LineChart data={points} margin={{ top: 10, right: 0, left: -8, bottom: 0 }}>
+                  <CartesianGrid
+                    stroke={CHART_COLORS.grid}
+                    strokeDasharray="3 5"
+                    vertical={false}
+                  />
+                  <TimeXAxis />
+                  <YAxis
+                    yAxisId="voltage"
+                    domain={['auto', 'auto']}
+                    tick={{ fill: CHART_COLORS.tick, fontSize: 11 }}
+                    axisLine={false}
+                    tickLine={false}
+                    tickFormatter={(value: number) =>
+                      `${formatNumber(value, 0, '—', locale)}${translate(locale, 'unit.v')}`
+                    }
+                    width={46}
+                  />
+                  <YAxis
+                    yAxisId="current"
+                    orientation="right"
+                    domain={['auto', 'auto']}
+                    tick={{ fill: CHART_COLORS.tick, fontSize: 11 }}
+                    axisLine={false}
+                    tickLine={false}
+                    tickFormatter={(value: number) =>
+                      `${formatNumber(value, 0, '—', locale)}${translate(locale, 'unit.a')}`
+                    }
+                    width={44}
+                  />
+                  <Tooltip
+                    contentStyle={TOOLTIP_STYLE}
+                    labelStyle={{ color: CHART_COLORS.tooltipText, marginBottom: 4 }}
+                    itemStyle={{ padding: 0 }}
+                    cursor={{ stroke: CHART_COLORS.cursor, strokeDasharray: '4 4' }}
+                    formatter={(value: TooltipValue, name: TooltipName) =>
+                      formatUnitTooltip(value, name, locale, batteryTooltipSpecs)
+                    }
+                    labelFormatter={(label) => String(label)}
+                    isAnimationActive={false}
+                  />
+                  <Line
+                    yAxisId="voltage"
+                    type="monotone"
+                    dataKey="batteryVoltage"
+                    name={voltageName}
+                    stroke={CHART_COLORS.voltage}
+                    strokeWidth={2.5}
+                    dot={{ r: 3.6, strokeWidth: 2, fill: CHART_COLORS.tooltipBg }}
+                    activeDot={{ r: 5.6, strokeWidth: 0 }}
+                    isAnimationActive={false}
+                  />
+                  <Line
+                    yAxisId="current"
+                    type="monotone"
+                    dataKey="batteryCurrent"
+                    name={currentName}
+                    stroke={CHART_COLORS.current}
+                    strokeWidth={2.5}
+                    dot={{ r: 3.6, strokeWidth: 2, fill: CHART_COLORS.tooltipBg }}
+                    activeDot={{ r: 5.6, strokeWidth: 0 }}
+                    isAnimationActive={false}
+                  />
+                </LineChart>
+              </ResponsiveContainer>
+              <div className="chart-axis-hint">
+                <Activity size={12} aria-hidden="true" />
+                {t('charts.power.axisHint')}
+              </div>
+            </>
+          )}
+        </ChartFrame>
+
+        <ChartFrame
+          icon={<House size={17} />}
+          title={t('charts.load.title')}
+          subtitle={t('charts.load.subtitle')}
+          caption={t('charts.load.caption')}
+          legend={
+            <>
+              <span className="legend-item">
+                <span className="legend-swatch" style={{ background: CHART_COLORS.loadWatts }} />
+                {t('charts.load.legendWatts')}
+              </span>
+              <span className="legend-item">
+                <span
+                  className="legend-swatch"
+                  style={{ background: CHART_COLORS.loadPercent }}
+                />
+                {t('charts.load.legendPercent')}
+              </span>
+            </>
+          }
+        >
+          {chartFallback ?? (
+            <ResponsiveContainer width="100%" height={282}>
+              <ComposedChart data={points} margin={{ top: 10, right: 0, left: -8, bottom: 0 }}>
+                <CartesianGrid stroke={CHART_COLORS.grid} strokeDasharray="3 5" vertical={false} />
+                <TimeXAxis />
+                <YAxis
+                  yAxisId="watts"
+                  domain={['auto', 'auto']}
+                  tick={{ fill: CHART_COLORS.tick, fontSize: 11 }}
+                  axisLine={false}
+                  tickLine={false}
+                  tickFormatter={(value: number) =>
+                    `${formatNumber(value, 0, '—', locale)}${translate(locale, 'unit.w')}`
+                  }
+                  width={52}
+                />
+                <YAxis
+                  yAxisId="percent"
+                  orientation="right"
+                  domain={[0, 100]}
+                  ticks={[0, 25, 50, 75, 100]}
+                  tick={{ fill: CHART_COLORS.tick, fontSize: 11 }}
+                  axisLine={false}
+                  tickLine={false}
+                  tickFormatter={(value: number) => `${formatNumber(value, 0, '—', locale)}%`}
+                  width={44}
+                />
+                <Tooltip
+                  contentStyle={TOOLTIP_STYLE}
+                  labelStyle={{ color: CHART_COLORS.tooltipText, marginBottom: 4 }}
+                  itemStyle={{ padding: 0 }}
+                  cursor={{ stroke: CHART_COLORS.cursor, strokeDasharray: '4 4' }}
+                  formatter={(value: TooltipValue, name: TooltipName) =>
+                    formatUnitTooltip(value, name, locale, loadTooltipSpecs)
+                  }
+                  labelFormatter={(label) => String(label)}
+                  isAnimationActive={false}
+                />
+                <Area
+                  yAxisId="watts"
+                  type="monotone"
+                  dataKey="loadWatts"
+                  name={loadWattsName}
+                  stroke={CHART_COLORS.loadWatts}
+                  strokeWidth={2.4}
+                  fill={CHART_COLORS.loadWatts}
+                  fillOpacity={0.18}
+                  connectNulls={false}
+                  dot={{ r: 3.2, strokeWidth: 2, fill: CHART_COLORS.tooltipBg }}
+                  activeDot={{ r: 5.4, strokeWidth: 0 }}
+                  isAnimationActive={false}
+                />
+                <Line
+                  yAxisId="percent"
+                  type="monotone"
+                  dataKey="loadPercent"
+                  name={loadPercentName}
+                  stroke={CHART_COLORS.loadPercent}
+                  strokeWidth={2}
+                  strokeDasharray="5 4"
+                  connectNulls={false}
+                  dot={{ r: 2.8, strokeWidth: 0, fill: CHART_COLORS.loadPercent }}
+                  activeDot={{ r: 5, strokeWidth: 0 }}
+                  isAnimationActive={false}
+                />
+              </ComposedChart>
+            </ResponsiveContainer>
+          )}
+        </ChartFrame>
+
+        <ChartFrame
+          icon={<Gauge size={17} />}
+          title={t('charts.battery.title')}
+          subtitle={t('charts.battery.subtitle')}
+          caption={t('charts.battery.caption')}
+          legend={
+            <>
+              <span className="legend-item">
+                <span className="legend-swatch" style={{ background: CHART_COLORS.voltage }} />
+                {t('charts.battery.legendVoltage')}
+              </span>
+              <span className="legend-item">
+                <span className="legend-swatch" style={{ background: CHART_COLORS.current }} />
+                {t('charts.battery.legendCurrent')}
+              </span>
+            </>
+          }
+        >
+          {chartFallback ?? (
             <ResponsiveContainer width="100%" height={282}>
               <LineChart data={points} margin={{ top: 10, right: 0, left: -8, bottom: 0 }}>
                 <CartesianGrid stroke={CHART_COLORS.grid} strokeDasharray="3 5" vertical={false} />
-                <XAxis
-                  dataKey="timeLabel"
-                  tick={{ fill: CHART_COLORS.tick, fontSize: 11 }}
-                  axisLine={{ stroke: CHART_COLORS.axis }}
-                  tickLine={false}
-                  minTickGap={28}
-                  tickMargin={10}
-                />
+                <TimeXAxis />
                 <YAxis
                   yAxisId="voltage"
                   domain={['auto', 'auto']}
@@ -379,7 +624,10 @@ export function TelemetryCharts({
                 <YAxis
                   yAxisId="current"
                   orientation="right"
-                  domain={['auto', 'auto']}
+                  domain={[
+                    (dataMin: number) => Math.min(0, dataMin),
+                    (dataMax: number) => Math.max(0, dataMax),
+                  ]}
                   tick={{ fill: CHART_COLORS.tick, fontSize: 11 }}
                   axisLine={false}
                   tickLine={false}
@@ -388,13 +636,26 @@ export function TelemetryCharts({
                   }
                   width={44}
                 />
+                <ReferenceLine
+                  yAxisId="current"
+                  y={0}
+                  stroke={CHART_COLORS.zeroLine}
+                  strokeDasharray="4 4"
+                  strokeOpacity={0.8}
+                  label={{
+                    value: t('charts.battery.zeroLine'),
+                    position: 'insideTopRight',
+                    fill: CHART_COLORS.tick,
+                    fontSize: 10,
+                  }}
+                />
                 <Tooltip
                   contentStyle={TOOLTIP_STYLE}
                   labelStyle={{ color: CHART_COLORS.tooltipText, marginBottom: 4 }}
                   itemStyle={{ padding: 0 }}
                   cursor={{ stroke: CHART_COLORS.cursor, strokeDasharray: '4 4' }}
                   formatter={(value: TooltipValue, name: TooltipName) =>
-                    formatPowerTooltip(value, name, locale, voltageName)
+                    formatUnitTooltip(value, name, locale, batteryTooltipSpecs)
                   }
                   labelFormatter={(label) => String(label)}
                   isAnimationActive={false}
@@ -403,33 +664,119 @@ export function TelemetryCharts({
                   yAxisId="voltage"
                   type="monotone"
                   dataKey="batteryVoltage"
-                  name={voltageName}
+                  name={batteryVoltageName}
                   stroke={CHART_COLORS.voltage}
                   strokeWidth={2.5}
-                  dot={{ r: 3.6, strokeWidth: 2, fill: CHART_COLORS.tooltipBg }}
-                  activeDot={{ r: 5.6, strokeWidth: 0 }}
+                  connectNulls={false}
+                  dot={{ r: 3.4, strokeWidth: 2, fill: CHART_COLORS.tooltipBg }}
+                  activeDot={{ r: 5.4, strokeWidth: 0 }}
                   isAnimationActive={false}
                 />
                 <Line
                   yAxisId="current"
                   type="monotone"
                   dataKey="batteryCurrent"
-                  name={currentName}
+                  name={batteryCurrentName}
                   stroke={CHART_COLORS.current}
-                  strokeWidth={2.5}
-                  dot={{ r: 3.6, strokeWidth: 2, fill: CHART_COLORS.tooltipBg }}
-                  activeDot={{ r: 5.6, strokeWidth: 0 }}
+                  strokeWidth={2.3}
+                  connectNulls={false}
+                  dot={{ r: 3.2, strokeWidth: 2, fill: CHART_COLORS.tooltipBg }}
+                  activeDot={{ r: 5.2, strokeWidth: 0 }}
                   isAnimationActive={false}
                 />
               </LineChart>
             </ResponsiveContainer>
           )}
-          {!historyError && points.length > 0 ? (
-            <div className="chart-axis-hint">
-              <Activity size={12} aria-hidden="true" />
-              {t('charts.power.axisHint')}
-            </div>
-          ) : null}
+        </ChartFrame>
+
+        <ChartFrame
+          icon={<Plug size={17} />}
+          title={t('charts.grid.title')}
+          subtitle={t('charts.grid.subtitle')}
+          caption={t('charts.grid.caption')}
+          legend={
+            <>
+              <span className="legend-item">
+                <span className="legend-swatch" style={{ background: CHART_COLORS.gridVoltage }} />
+                {t('charts.grid.legendVoltage')}
+              </span>
+              <span className="legend-item">
+                <span
+                  className="legend-swatch"
+                  style={{ background: CHART_COLORS.gridFrequency }}
+                />
+                {t('charts.grid.legendFrequency')}
+              </span>
+            </>
+          }
+        >
+          {chartFallback ?? (
+            <ResponsiveContainer width="100%" height={282}>
+              <LineChart data={points} margin={{ top: 10, right: 0, left: -8, bottom: 0 }}>
+                <CartesianGrid stroke={CHART_COLORS.grid} strokeDasharray="3 5" vertical={false} />
+                <TimeXAxis />
+                <YAxis
+                  yAxisId="voltage"
+                  domain={['auto', 'auto']}
+                  tick={{ fill: CHART_COLORS.tick, fontSize: 11 }}
+                  axisLine={false}
+                  tickLine={false}
+                  tickFormatter={(value: number) =>
+                    `${formatNumber(value, 0, '—', locale)}${translate(locale, 'unit.v')}`
+                  }
+                  width={46}
+                />
+                <YAxis
+                  yAxisId="frequency"
+                  orientation="right"
+                  domain={['auto', 'auto']}
+                  tick={{ fill: CHART_COLORS.tick, fontSize: 11 }}
+                  axisLine={false}
+                  tickLine={false}
+                  tickFormatter={(value: number) =>
+                    `${formatNumber(value, 1, '—', locale)}${translate(locale, 'unit.hz')}`
+                  }
+                  width={52}
+                />
+                <Tooltip
+                  contentStyle={TOOLTIP_STYLE}
+                  labelStyle={{ color: CHART_COLORS.tooltipText, marginBottom: 4 }}
+                  itemStyle={{ padding: 0 }}
+                  cursor={{ stroke: CHART_COLORS.cursor, strokeDasharray: '4 4' }}
+                  formatter={(value: TooltipValue, name: TooltipName) =>
+                    formatUnitTooltip(value, name, locale, gridTooltipSpecs)
+                  }
+                  labelFormatter={(label) => String(label)}
+                  isAnimationActive={false}
+                />
+                <Line
+                  yAxisId="voltage"
+                  type="monotone"
+                  dataKey="gridVoltage"
+                  name={gridVoltageName}
+                  stroke={CHART_COLORS.gridVoltage}
+                  strokeWidth={2.4}
+                  connectNulls={false}
+                  dot={{ r: 3.4, strokeWidth: 2, fill: CHART_COLORS.tooltipBg }}
+                  activeDot={{ r: 5.4, strokeWidth: 0 }}
+                  isAnimationActive={false}
+                />
+                <Line
+                  yAxisId="frequency"
+                  type="monotone"
+                  dataKey="gridFrequency"
+                  name={gridFrequencyName}
+                  stroke={CHART_COLORS.gridFrequency}
+                  strokeWidth={2.1}
+                  strokeDasharray="5 4"
+                  connectNulls={false}
+                  dot={{ r: 2.8, strokeWidth: 0, fill: CHART_COLORS.gridFrequency }}
+                  activeDot={{ r: 5, strokeWidth: 0 }}
+                  isAnimationActive={false}
+                />
+              </LineChart>
+            </ResponsiveContainer>
+          )}
         </ChartFrame>
       </div>
     </section>

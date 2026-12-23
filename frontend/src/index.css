@@ -1488,12 +1488,17 @@ code {
 
 .charts-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
+}
+
+.chart-card {
+  min-width: 0;
 }
 
 .chart-head {
   flex-wrap: wrap;
+  gap: 10px 16px;
 }
 
 .chart-legend {
@@ -1539,6 +1544,14 @@ code {
 
 .chart-state-error {
   color: #fca5a5;
+}
+
+.chart-caption {
+  margin: 0;
+  padding: 2px 16px 14px 20px;
+  font-size: 0.76rem;
+  line-height: 1.45;
+  color: var(--text-soft);
 }
 
 .chart-note {
@@ -2201,7 +2214,6 @@ code {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .charts-grid,
   .lower-grid {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -2610,7 +2622,7 @@ code {
 
 .daily-charts-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
 }
 
@@ -2618,12 +2630,6 @@ code {
   margin: 10px 0 0;
   font-size: 0.78rem;
   color: var(--muted);
-}
-
-@media (max-width: 980px) {
-  .daily-charts-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 /* ---- language toggle -------------------------------------------------- */
 .lang-toggle {
@@ -3458,7 +3464,7 @@ code {
 
 .skeleton-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
 }
 
@@ -3728,8 +3734,7 @@ code {
 
 @media (max-width: 900px) {
   .settings-grid,
-  .power-status-grid,
-  .skeleton-grid {
+  .power-status-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }

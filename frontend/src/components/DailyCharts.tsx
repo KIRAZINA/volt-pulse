@@ -284,6 +284,7 @@ export function DailyCharts({
                 </ResponsiveContainer>
               )}
             </div>
+            <p className="chart-caption">{t('daily.consumption.caption')}</p>
           </article>
 
           <article className="panel chart-card">
@@ -356,6 +357,7 @@ export function DailyCharts({
                 </ResponsiveContainer>
               )}
             </div>
+            <p className="chart-caption">{t('daily.grid.caption')}</p>
           </article>
         </div>
       ) : (
