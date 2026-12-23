@@ -40,6 +40,7 @@ import type {
 import { AddDeviceModal } from './components/AddDeviceModal'
 import { ApiTokenModal } from './components/ApiTokenModal'
 import { NoTelemetryEmptyState, OnboardingEmptyState } from './components/EmptyStates'
+import { ErrorBoundary } from './components/ErrorBoundary'
 import { Header } from './components/Header'
 import { BatteryPage } from './components/pages/BatteryPage'
 import { OverviewPage } from './components/pages/OverviewPage'
@@ -1103,8 +1104,13 @@ function AppInner() {
 
     if (page === 'charts') {
       return (
-        <Suspense fallback={<ChartsSkeleton />}>
-          <ChartsPage
+        <ErrorBoundary
+          title={t('errorBoundary.title')}
+          message={t('errorBoundary.message')}
+          retryLabel={t('errorBoundary.retry')}
+        >
+          <Suspense fallback={<ChartsSkeleton />}>
+            <ChartsPage
             history={history}
             historyError={historyError}
             latest={latest?.sample ?? null}
@@ -1125,7 +1131,8 @@ function AppInner() {
             dailySendMessage={dailySendMessage}
             dailySendError={dailySendError}
           />
-        </Suspense>
+          </Suspense>
+        </ErrorBoundary>
       )
     }
 

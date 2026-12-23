@@ -12,6 +12,12 @@ export const LOCALE_STORAGE_KEY = 'volt-pulse.locale'
 export const SUPPORTED_LOCALES: readonly Locale[] = ['en', 'uk']
 
 const en = {
+  // ---- error boundary ---------------------------------------------------
+  'errorBoundary.title': 'Charts failed to load',
+  'errorBoundary.message':
+    'The chart bundle could not be displayed. The rest of the dashboard is still available — retry loading the charts.',
+  'errorBoundary.retry': 'Retry charts',
+
   // ---- common -----------------------------------------------------------
   'common.retry': 'Retry',
   'common.cancel': 'Cancel',
@@ -502,6 +508,11 @@ const en = {
 export type MessageKey = keyof typeof en
 
 const uk: Record<MessageKey, string> = {
+  'errorBoundary.title': 'Не вдалося завантажити графіки',
+  'errorBoundary.message':
+    'Пакет графіків не вдалося відобразити. Решта панелі досі доступна — спробуйте завантажити графіки ще раз.',
+  'errorBoundary.retry': 'Повторити графіки',
+
   'common.retry': 'Повторити',
   'common.cancel': 'Скасувати',
   'common.close': 'Закрити',

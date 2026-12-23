@@ -19,14 +19,6 @@ export default defineConfig({
         codeSplitting: {
           groups: [
             {
-              name: 'recharts',
-              test: /node_modules[\\/](recharts|victory-vendor|d3-|internmap|decimal\.js)/,
-              priority: 30,
-              // Keep React and other eager dependencies out of the lazy chart
-              // chunk so it is never imported by the initial Overview bundle.
-              includeDependenciesRecursively: false,
-            },
-            {
               name: 'lucide',
               test: /node_modules[\\/]lucide-react/,
               priority: 20,

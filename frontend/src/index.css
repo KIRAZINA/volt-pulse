@@ -3730,3 +3730,20 @@ code {
     gap: 12px;
   }
 }
+
+/* Route-level error boundary (lazy chunk / render failure) */
+.error-boundary {
+  margin: 12px 0;
+  text-align: center;
+}
+
+.error-boundary p {
+  max-width: 46ch;
+  margin: 0 auto;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.error-boundary .btn {
+  margin-top: 4px;
+}
