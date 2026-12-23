@@ -2,18 +2,19 @@ import { useState } from 'react'
 import {
   Activity,
   AlertTriangle,
-  BellRing,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   History,
-  Loader2,
   Plug,
   Unplug,
 } from 'lucide-react'
 
-import { getErrorMessage, sendTestNotification } from '../api/client'
 import type { DeviceEvent } from '../api/types'
 import { eventTypeLabel, formatTimestamp, severityLabel } from '../lib/format'
 import { useI18n } from '../lib/i18nContext'
+
+const PREVIEW_EVENT_COUNT = 5
 
 interface EventsPanelProps {
   events: DeviceEvent[]
@@ -38,28 +39,9 @@ function eventIcon(eventType: string) {
 
 export function EventsPanel({ events, error, onRetry }: EventsPanelProps) {
   const { t, locale } = useI18n()
-  const [sendingTest, setSendingTest] = useState(false)
-  const [testMessage, setTestMessage] = useState<string | null>(null)
-  const [testError, setTestError] = useState<string | null>(null)
-
-  const handleSendTest = async () => {
-    if (sendingTest) {
-      return
-    }
-    setSendingTest(true)
-    setTestMessage(null)
-    setTestError(null)
-    try {
-      const result = await sendTestNotification(locale)
-      setTestMessage(
-        result.sent ? t('events.testSent', { channel: result.channel }) : t('events.testNotConfirmed'),
-      )
-    } catch (failure) {
-      setTestError(getErrorMessage(failure))
-    } finally {
-      setSendingTest(false)
-    }
-  }
+  const [expanded, setExpanded] = useState(false)
+  const hasOverflow = events.length > PREVIEW_EVENT_COUNT
+  const visibleEvents = expanded ? events : events.slice(0, PREVIEW_EVENT_COUNT)
 
   return (
     <section className="panel events-panel" aria-labelledby="events-title">
@@ -76,38 +58,11 @@ export function EventsPanel({ events, error, onRetry }: EventsPanelProps) {
           </div>
         </div>
         <div className="panel-actions">
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={() => void handleSendTest()}
-            disabled={sendingTest}
-          >
-            {sendingTest ? (
-              <Loader2 size={14} className="spin" aria-hidden="true" />
-            ) : (
-              <BellRing size={14} aria-hidden="true" />
-            )}
-            {sendingTest ? t('events.sendingTest') : t('events.sendTest')}
-          </button>
           <span className="count-pill" aria-label={t('events.count.aria', { count: events.length })}>
             {events.length}
           </span>
         </div>
       </header>
-
-      {testError ? (
-        <div className="inline-alert inline-alert-error" role="alert">
-          <AlertTriangle size={15} aria-hidden="true" />
-          {testError}
-        </div>
-      ) : null}
-
-      {testMessage ? (
-        <div className="inline-alert inline-alert-success" role="status">
-          <CheckCircle2 size={15} aria-hidden="true" />
-          {testMessage}
-        </div>
-      ) : null}
 
       {error ? (
         <div className="panel-state panel-state-error">
@@ -125,30 +80,49 @@ export function EventsPanel({ events, error, onRetry }: EventsPanelProps) {
           <p>{t('events.empty.body')}</p>
         </div>
       ) : (
-        <ol className="events-list">
-          {events.map((event) => (
-            <li key={event.id} className={`event-item severity-${event.severity}`}>
-              <span className={`event-icon severity-${event.severity}`}>
-                {eventIcon(event.event_type)}
-              </span>
-              <div className="event-content">
-                <div className="event-top">
-                  <span className="event-name">{eventTypeLabel(event.event_type, locale)}</span>
-                  <span className={`severity-badge severity-${event.severity}`}>
-                    {severityLabel(event.severity, locale)}
-                  </span>
+        <>
+          <ol className="events-list">
+            {visibleEvents.map((event) => (
+              <li key={event.id} className={`event-item severity-${event.severity}`}>
+                <span className={`event-icon severity-${event.severity}`}>
+                  {eventIcon(event.event_type)}
+                </span>
+                <div className="event-content">
+                  <div className="event-top">
+                    <span className="event-name">{eventTypeLabel(event.event_type, locale)}</span>
+                    <span className={`severity-badge severity-${event.severity}`}>
+                      {severityLabel(event.severity, locale)}
+                    </span>
+                  </div>
+                  <p className="event-message">{event.message}</p>
+                  <div className="event-meta">
+                    <code className="event-code">{event.event_type}</code>
+                    <time dateTime={event.timestamp}>
+                      {formatTimestamp(event.timestamp, locale)}
+                    </time>
+                  </div>
                 </div>
-                <p className="event-message">{event.message}</p>
-                <div className="event-meta">
-                  <code className="event-code">{event.event_type}</code>
-                  <time dateTime={event.timestamp}>
-                    {formatTimestamp(event.timestamp, locale)}
-                  </time>
-                </div>
-              </div>
-            </li>
-          ))}
-        </ol>
+              </li>
+            ))}
+          </ol>
+          {hasOverflow ? (
+            <div className="events-footer">
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                aria-expanded={expanded}
+                onClick={() => setExpanded((value) => !value)}
+              >
+                {expanded ? (
+                  <ChevronUp size={14} aria-hidden="true" />
+                ) : (
+                  <ChevronDown size={14} aria-hidden="true" />
+                )}
+                {expanded ? t('events.showFewer') : t('events.showAll')}
+              </button>
+            </div>
+          ) : null}
+        </>
       )}
     </section>
   )

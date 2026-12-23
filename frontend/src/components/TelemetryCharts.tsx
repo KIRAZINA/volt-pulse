@@ -13,20 +13,9 @@ import { useMemo } from 'react'
 
 import type { TelemetryRangeKey, TelemetrySample } from '../api/types'
 import { formatChartTick, formatNumber, formatRuntime, formatTimestamp } from '../lib/format'
-import { type Locale, type MessageKey } from '../lib/i18n'
+import { type Locale, translate } from '../lib/i18n'
 import { useI18n } from '../lib/i18nContext'
-
-export const TELEMETRY_RANGES: ReadonlyArray<{
-  key: TelemetryRangeKey
-  labelKey: MessageKey
-  hours: number
-  limit: number
-}> = [
-  { key: '1h', labelKey: 'charts.range.1h', hours: 1, limit: 500 },
-  { key: '6h', labelKey: 'charts.range.6h', hours: 6, limit: 500 },
-  { key: '24h', labelKey: 'charts.range.24h', hours: 24, limit: 1000 },
-  { key: '7d', labelKey: 'charts.range.7d', hours: 168, limit: 1000 },
-]
+import { TELEMETRY_RANGES } from '../lib/telemetryRange'
 
 interface ChartPoint {
   id: number
@@ -104,7 +93,7 @@ function formatSocTooltip(
   name: TooltipName,
   locale: Locale,
 ): [string, string] {
-  const label = name === undefined ? 'SoC' : String(name)
+  const label = name === undefined ? translate(locale, 'charts.tooltip.soc') : String(name)
   if (typeof value === 'number') {
     return [`${formatNumber(value, 1, '—', locale)}%`, label]
   }
@@ -120,11 +109,14 @@ function formatPowerTooltip(
   locale: Locale,
   voltageName: string,
 ): [string, string] {
-  const label = name === undefined ? 'Value' : String(name)
+  const label = name === undefined ? translate(locale, 'charts.tooltip.value') : String(name)
   if (typeof value !== 'number') {
     return [value === undefined ? '—' : String(value), label]
   }
-  const unit = label === voltageName ? (locale === 'uk' ? 'В' : 'V') : locale === 'uk' ? 'А' : 'A'
+  const unit =
+    label === voltageName
+      ? translate(locale, 'unit.v')
+      : translate(locale, 'unit.a')
   return [`${formatNumber(value, 2, '—', locale)} ${unit}`, label]
 }
 
@@ -380,7 +372,7 @@ export function TelemetryCharts({
                   axisLine={false}
                   tickLine={false}
                   tickFormatter={(value: number) =>
-                    `${formatNumber(value, 0, '—', locale)}${locale === 'uk' ? 'В' : 'V'}`
+                    `${formatNumber(value, 0, '—', locale)}${translate(locale, 'unit.v')}`
                   }
                   width={46}
                 />
@@ -392,7 +384,7 @@ export function TelemetryCharts({
                   axisLine={false}
                   tickLine={false}
                   tickFormatter={(value: number) =>
-                    `${formatNumber(value, 0, '—', locale)}${locale === 'uk' ? 'А' : 'A'}`
+                    `${formatNumber(value, 0, '—', locale)}${translate(locale, 'unit.a')}`
                   }
                   width={44}
                 />

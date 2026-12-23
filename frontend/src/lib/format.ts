@@ -4,7 +4,7 @@ import type {
   InverterMode,
   SoCMethod,
 } from '../api/types'
-import { type Locale, localeTag } from './i18n'
+import { type Locale, type MessageKey, localeTag, translate } from './i18n'
 
 const numberFormatterCache = new Map<string, Intl.NumberFormat>()
 
@@ -49,17 +49,17 @@ export function formatSigned(
 
 /** Format a duration in hours as `1h 55m` (en) or `1 год 55 хв` (uk). */
 export function formatRuntime(hours: number | null | undefined, locale: Locale = 'en'): string {
+  const hourUnit = translate(locale, 'unit.hourShort')
+  const minuteUnit = translate(locale, 'unit.minuteShort')
   if (hours === null || hours === undefined || !Number.isFinite(hours)) {
-    return locale === 'uk' ? 'Заряджання / очікування' : 'Charging / Idle'
+    return translate(locale, 'runtime.chargingIdle')
   }
   if (hours <= 0) {
-    return locale === 'uk' ? '0 хв' : '0m'
+    return translate(locale, 'runtime.zero')
   }
   const totalMinutes = Math.max(1, Math.round(hours * 60))
   const wholeHours = Math.floor(totalMinutes / 60)
   const minutes = totalMinutes % 60
-  const hourUnit = locale === 'uk' ? 'год' : 'h'
-  const minuteUnit = locale === 'uk' ? 'хв' : 'm'
   if (wholeHours === 0) {
     return `${minutes}${minuteUnit}`
   }
@@ -125,15 +125,15 @@ export function formatChartTick(
 export function modeLabel(mode: InverterMode, locale: Locale = 'en'): string {
   switch (mode) {
     case 'grid':
-      return locale === 'uk' ? 'МЕРЕЖА' : 'GRID'
+      return translate(locale, 'mode.grid')
     case 'battery':
-      return locale === 'uk' ? 'БАТАРЕЯ' : 'BATTERY'
+      return translate(locale, 'mode.battery')
     case 'bypass':
-      return locale === 'uk' ? 'ОБХІД' : 'BYPASS'
+      return translate(locale, 'mode.bypass')
     case 'fault':
-      return locale === 'uk' ? 'АВАРІЯ' : 'FAULT'
+      return translate(locale, 'mode.fault')
     case 'unknown':
-      return locale === 'uk' ? 'НЕВІДОМО' : 'UNKNOWN'
+      return translate(locale, 'mode.unknown')
   }
 }
 
@@ -152,43 +152,39 @@ export function currentDirection(current: number): CurrentDirection {
 export function socMethodLabel(method: SoCMethod | null, locale: Locale = 'en'): string {
   switch (method) {
     case 'ocv_init':
-      return locale === 'uk' ? 'OCV старт' : 'OCV Init'
+      return translate(locale, 'socMethod.ocv_init')
     case 'coulomb':
-      return locale === 'uk' ? 'Кулонів' : 'Coulomb'
+      return translate(locale, 'socMethod.coulomb')
     case 'full_calibration':
-      return locale === 'uk' ? 'Повний заряд' : 'Full Calibration'
+      return translate(locale, 'socMethod.full_calibration')
     case 'manual_calibration':
-      return locale === 'uk' ? 'Ручне калібр.' : 'Manual Calibration'
+      return translate(locale, 'socMethod.manual_calibration')
     default:
-      return locale === 'uk' ? 'Невідомо' : 'Unknown'
+      return translate(locale, 'socMethod.unknown')
   }
 }
 
 export function chemistryLabel(chemistry: BatteryChemistry, locale: Locale = 'en'): string {
-  switch (chemistry) {
-    case 'auto':
-      return locale === 'uk' ? 'Автовизначення' : 'Auto-detect'
-    case 'lifepo4':
-      return 'LiFePO4'
-    case 'agm':
-      return 'AGM'
-    case 'gel':
-      return locale === 'uk' ? 'Гелева' : 'Gel'
-    case 'li_ion':
-      return 'Li-ion'
+  const keys: Record<BatteryChemistry, MessageKey> = {
+    auto: 'chemistry.auto',
+    lifepo4: 'chemistry.lifepo4',
+    agm: 'chemistry.agm',
+    gel: 'chemistry.gel',
+    li_ion: 'chemistry.li_ion',
   }
+  return translate(locale, keys[chemistry])
 }
 
 export function eventTypeLabel(eventType: string, locale: Locale = 'en'): string {
   switch (eventType) {
     case 'grid_lost':
-      return locale === 'uk' ? 'Мережу втрачено' : 'Grid Lost'
+      return translate(locale, 'eventType.grid_lost')
     case 'grid_restored':
-      return locale === 'uk' ? 'Мережу відновлено' : 'Grid Restored'
+      return translate(locale, 'eventType.grid_restored')
     case 'soc_calibrated':
-      return locale === 'uk' ? 'SoC відкалібровано' : 'SoC Calibrated'
+      return translate(locale, 'eventType.soc_calibrated')
     case 'low_battery':
-      return locale === 'uk' ? 'Низький заряд' : 'Low Battery'
+      return translate(locale, 'eventType.low_battery')
     default:
       return eventType
         .split('_')
@@ -199,14 +195,12 @@ export function eventTypeLabel(eventType: string, locale: Locale = 'en'): string
 }
 
 export function severityLabel(severity: EventSeverity, locale: Locale = 'en'): string {
-  switch (severity) {
-    case 'info':
-      return locale === 'uk' ? 'Інфо' : 'Info'
-    case 'warning':
-      return locale === 'uk' ? 'Попередження' : 'Warning'
-    case 'critical':
-      return locale === 'uk' ? 'Критично' : 'Critical'
+  const keys: Record<EventSeverity, MessageKey> = {
+    info: 'severity.info',
+    warning: 'severity.warning',
+    critical: 'severity.critical',
   }
+  return translate(locale, keys[severity])
 }
 
 export type SocTone = 'good' | 'medium' | 'low' | 'critical' | 'unknown'

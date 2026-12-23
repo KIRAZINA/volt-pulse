@@ -74,6 +74,16 @@ export function DiagnosticsPanel({ deviceId, refreshToken }: DiagnosticsPanelPro
               level: t(`diagnostics.confidence.${confidence}` as const),
             })}
           </span>
+          <button
+            type="button"
+            className="icon-btn icon-btn-sm"
+            onClick={() => setRetryToken((value) => value + 1)}
+            aria-label={t('diagnostics.refresh')}
+            title={t('diagnostics.refresh')}
+            disabled={loading}
+          >
+            <RefreshCw size={14} aria-hidden="true" />
+          </button>
         </div>
       </header>
 
@@ -142,17 +152,15 @@ export function DiagnosticsPanel({ deviceId, refreshToken }: DiagnosticsPanelPro
               1,
               '—',
               locale,
-            )} ${locale === 'uk' ? 'А·год' : 'Ah'}`}
+            )} ${t('unit.ah')}`}
           />
           <Metric
             label={t('diagnostics.health.ir')}
             value={`${
               health?.estimated_ir_ohms === null || health?.estimated_ir_ohms === undefined
                 ? '—'
-                : `${formatNumber(health.estimated_ir_ohms, 4, '—', locale)} ${locale === 'uk' ? 'Ом' : 'Ω'}`
-            } / ${formatNumber(health?.configured_ir_ohms ?? null, 4, '—', locale)} ${
-              locale === 'uk' ? 'Ом' : 'Ω'
-            }`}
+                : `${formatNumber(health.estimated_ir_ohms, 4, '—', locale)} ${t('unit.ohm')}`
+            } / ${formatNumber(health?.configured_ir_ohms ?? null, 4, '—', locale)} ${t('unit.ohm')}`}
             detail={t('diagnostics.health.irDetail', { count: health?.ir_sample_count ?? 0 })}
           />
           <Metric

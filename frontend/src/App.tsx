@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { AlertTriangle, CheckCircle2, Loader2, RefreshCw, X } from 'lucide-react'
 
 import {
@@ -39,30 +39,24 @@ import type {
 } from './api/types'
 import { AddDeviceModal } from './components/AddDeviceModal'
 import { ApiTokenModal } from './components/ApiTokenModal'
-import { DailyCharts } from './components/DailyCharts'
-import { DiagnosticsPanel } from './components/DiagnosticsPanel'
 import { NoTelemetryEmptyState, OnboardingEmptyState } from './components/EmptyStates'
-import { EventsPanel } from './components/EventsPanel'
 import { Header } from './components/Header'
-import type { HealthState } from './components/Header'
-import { KpiGrid } from './components/KpiGrid'
+import { BatteryPage } from './components/pages/BatteryPage'
+import { OverviewPage } from './components/pages/OverviewPage'
+import { SettingsPage } from './components/pages/SettingsPage'
 import { ProfileDrawer } from './components/ProfileDrawer'
-import { ProfileSummary } from './components/ProfileSummary'
-import { TELEMETRY_RANGES, TelemetryCharts } from './components/TelemetryCharts'
+import { Sidebar } from './components/Sidebar'
 import { DAILY_TZ, todayInTimeZone } from './lib/daily'
+import type { HealthState } from './lib/health'
 import { I18nProvider, useI18n } from './lib/i18nContext'
+import { PAGE_DESCRIPTION_KEYS } from './lib/pageMeta'
+import { useHashRoute } from './lib/useHashRoute'
+import { rangeFromTs, rangeOption } from './lib/telemetryRange'
+
+const ChartsPage = lazy(() => import('./components/pages/ChartsPage'))
 
 const EVENTS_LIMIT = 50
 const DEFAULT_RANGE: TelemetryRangeKey = '24h'
-
-function rangeOption(range: TelemetryRangeKey) {
-  return TELEMETRY_RANGES.find((option) => option.key === range) ?? TELEMETRY_RANGES[2]
-}
-
-function rangeFromTs(range: TelemetryRangeKey): string {
-  const option = rangeOption(range)
-  return new Date(Date.now() - option.hours * 3600 * 1000).toISOString()
-}
 const AUTO_REFRESH_MS = 15_000
 const DIAGNOSTICS_INTERVAL_MS = 5 * 60 * 1000 // At most once every 5 minutes
 const SELECTED_DEVICE_KEY = 'volt-pulse.selected-device'
@@ -125,10 +119,38 @@ function makeMockExternalId(): string {
 
 interface LoadOptions {
   silent?: boolean
-  refreshProfile?: boolean
-  refreshDiagnostics?: boolean
-  refreshDaily?: boolean
-  liveOnly?: boolean
+}
+
+function ChartsSkeleton() {
+  const { t } = useI18n()
+  return (
+    <section
+      className="charts-skeleton"
+      role="status"
+      aria-live="polite"
+      aria-label={t('charts.page.loading')}
+    >
+      <div className="skeleton-toolbar">
+        <span className="skeleton-line skeleton-line-sm" />
+        <span className="skeleton-line skeleton-line-sm" />
+      </div>
+      <div className="skeleton-grid">
+        <div className="skeleton-card">
+          <span className="skeleton-line skeleton-line-title" />
+          <div className="skeleton-chart" />
+        </div>
+        <div className="skeleton-card">
+          <span className="skeleton-line skeleton-line-title" />
+          <div className="skeleton-chart" />
+        </div>
+      </div>
+      <div className="skeleton-card skeleton-card-wide">
+        <span className="skeleton-line skeleton-line-title" />
+        <div className="skeleton-chart" />
+      </div>
+      <p className="skeleton-label">{t('charts.page.loading')}</p>
+    </section>
+  )
 }
 
 export default function App() {
@@ -141,7 +163,11 @@ export default function App() {
 
 function AppInner() {
   const { t, locale } = useI18n()
+  const { page, navigate } = useHashRoute()
+  const [mobileNavOpen, setMobileNavOpen] = useState(false)
+
   const [health, setHealth] = useState<HealthState>('checking')
+  const [backendVersion, setBackendVersion] = useState<string | null>(null)
   const [hasApiToken, setHasApiToken] = useState<boolean>(() => getStoredApiToken() !== null)
   const [authRequired, setAuthRequired] = useState(false)
   const [authVersion, setAuthVersion] = useState(0)
@@ -194,12 +220,15 @@ function AppInner() {
   const [exporting, setExporting] = useState(false)
   const [exportError, setExportError] = useState<string | null>(null)
 
+  const pageRef = useRef(page)
   const rangeRef = useRef<TelemetryRangeKey>(range)
   const dailyDateRef = useRef<string>(dailyDate)
   const selectedIdRef = useRef<string | null>(selectedId)
-  const dataTokenRef = useRef(0)
+  const liveTokenRef = useRef(0)
+  const historyTokenRef = useRef(0)
   const dailyTokenRef = useRef(0)
   const dailySendTokenRef = useRef(0)
+  const profileTokenRef = useRef(0)
   const refreshingRef = useRef(false)
   // Notices raised while switching selection (device created, device deleted) are
   // applied by the selection-change effect after it clears the previous device's state.
@@ -213,6 +242,10 @@ function AppInner() {
   useEffect(() => {
     apiTokenModalOpenRef.current = authRequired
   }, [authRequired])
+
+  useEffect(() => {
+    pageRef.current = page
+  }, [page])
 
   useEffect(() => {
     selectedIdRef.current = selectedId
@@ -235,78 +268,56 @@ function AppInner() {
     return () => window.clearTimeout(timer)
   }, [notice])
 
+  const closeMobileNav = useCallback(() => setMobileNavOpen(false), [])
+
   const checkHealth = useCallback(async () => {
     try {
       const result = await getHealth()
       setHealth(result.status === 'ok' && result.database === 'ok' ? 'ok' : 'error')
+      setBackendVersion(result.version ?? null)
     } catch {
       setHealth('error')
+      setBackendVersion(null)
     }
   }, [])
 
   const loadProfile = useCallback(async (deviceId: string) => {
+    const token = profileTokenRef.current + 1
+    profileTokenRef.current = token
     setProfileLoading(true)
     setProfileError(null)
     try {
       const value = await getBatteryProfile(deviceId)
-      if (selectedIdRef.current === deviceId) {
+      if (selectedIdRef.current === deviceId && profileTokenRef.current === token) {
         setProfile(value)
       }
     } catch (error) {
-      if (selectedIdRef.current === deviceId) {
+      if (selectedIdRef.current === deviceId && profileTokenRef.current === token) {
         setProfileError(getErrorMessage(error))
       }
     } finally {
-      if (selectedIdRef.current === deviceId) {
+      if (selectedIdRef.current === deviceId && profileTokenRef.current === token) {
         setProfileLoading(false)
       }
     }
   }, [])
 
-  const loadDeviceData = useCallback(
+  const loadLatestAndEvents = useCallback(
     async (deviceId: string, options: LoadOptions = {}) => {
       const silent = options.silent === true
-      const refreshProfile = options.refreshProfile === true
-      const refreshDaily = options.refreshDaily !== false
-      const liveOnly = options.liveOnly === true
-      const token = dataTokenRef.current + 1
-      dataTokenRef.current = token
-      const requestedDailyDate = dailyDateRef.current
-      const shouldFetchDaily =
-        refreshDaily && (!liveOnly || isTodayInKyiv(requestedDailyDate))
-      const dailyToken = dailyTokenRef.current + 1
-      if (shouldFetchDaily) {
-        dailyTokenRef.current = dailyToken
-      }
-      if (options.refreshDiagnostics === true) {
-        lastDiagnosticsRefreshRef.current = Date.now()
-        setDiagnosticsRefreshToken((value) => value + 1)
-      }
+      const token = liveTokenRef.current + 1
+      liveTokenRef.current = token
       if (!silent) {
         setDataLoading(true)
         setPollError(null)
       }
 
-      const profilePromise: Promise<BatteryProfileResponse | null> = refreshProfile
-        ? getBatteryProfile(deviceId)
-        : Promise.resolve(null)
-      const dailyPromise: Promise<DailyReport | null> = shouldFetchDaily
-        ? fetchDailyReport(deviceId, requestedDailyDate)
-        : Promise.resolve(null)
+      const [latestResult, eventsResult] = await Promise.allSettled([
+        getLatestTelemetry(deviceId),
+        getDeviceEvents(deviceId, EVENTS_LIMIT),
+      ])
 
-      const [latestResult, historyResult, eventsResult, profileResult, dailyResult] =
-        await Promise.allSettled([
-          getLatestTelemetry(deviceId),
-          getTelemetryHistory(deviceId, {
-            fromTs: rangeFromTs(rangeRef.current),
-            limit: rangeOption(rangeRef.current).limit,
-          }),
-          getDeviceEvents(deviceId, EVENTS_LIMIT),
-          profilePromise,
-          dailyPromise,
-        ])
-
-      if (dataTokenRef.current !== token) {
+      if (liveTokenRef.current !== token || selectedIdRef.current !== deviceId) {
         return
       }
 
@@ -326,13 +337,6 @@ function AppInner() {
         }
       }
 
-      if (historyResult.status === 'fulfilled') {
-        setHistory(historyResult.value)
-        setHistoryError(null)
-      } else if (!silent) {
-        setHistoryError(getErrorMessage(historyResult.reason))
-      }
-
       if (eventsResult.status === 'fulfilled') {
         setEvents(eventsResult.value)
         setEventsError(null)
@@ -340,34 +344,84 @@ function AppInner() {
         setEventsError(getErrorMessage(eventsResult.reason))
       }
 
-      if (
-        shouldFetchDaily &&
-        dailyTokenRef.current === dailyToken &&
-        dailyDateRef.current === requestedDailyDate
-      ) {
-        if (dailyResult.status === 'fulfilled') {
-          setDailyReport(dailyResult.value)
-          setDailyError(null)
-        } else if (!silent) {
-          setDailyReport(null)
-          setDailyError(getErrorMessage(dailyResult.reason))
-        }
-        setDailyLoading(false)
-      }
-
-      if (refreshProfile) {
-        if (profileResult.status === 'fulfilled' && profileResult.value) {
-          setProfile(profileResult.value)
-          setProfileError(null)
-        } else if (profileResult.status === 'rejected' && !silent) {
-          setProfileError(getErrorMessage(profileResult.reason))
-        }
-      }
-
-      // Whichever request is still current owns the loading flag — including a
-      // silent refresh that superseded an in-flight initial load (e.g. Poll Now).
-      if (dataTokenRef.current === token) {
+      if (liveTokenRef.current === token) {
         setDataLoading(false)
+      }
+    },
+    [],
+  )
+
+  const loadHistory = useCallback(async (deviceId: string, options: LoadOptions = {}) => {
+    const silent = options.silent === true
+    const token = historyTokenRef.current + 1
+    historyTokenRef.current = token
+    const activeRange = rangeRef.current
+    if (!silent) {
+      setHistoryError(null)
+    }
+    try {
+      const result = await getTelemetryHistory(deviceId, {
+        fromTs: rangeFromTs(activeRange),
+        limit: rangeOption(activeRange).limit,
+      })
+      if (
+        selectedIdRef.current === deviceId &&
+        historyTokenRef.current === token &&
+        rangeRef.current === activeRange
+      ) {
+        setHistory(result)
+        setHistoryError(null)
+      }
+    } catch (error) {
+      if (
+        !silent &&
+        selectedIdRef.current === deviceId &&
+        historyTokenRef.current === token
+      ) {
+        setHistoryError(getErrorMessage(error))
+      }
+    }
+  }, [])
+
+  const loadDailyReport = useCallback(
+    async (deviceId: string, date: string, options: LoadOptions = {}) => {
+      const silent = options.silent === true
+      const token = dailyTokenRef.current + 1
+      dailyTokenRef.current = token
+      const isCurrent = () =>
+        selectedIdRef.current === deviceId &&
+        dailyTokenRef.current === token &&
+        dailyDateRef.current === date
+
+      const cached = isTodayInKyiv(date) ? null : getCachedDailyReport(deviceId, date)
+      if (cached) {
+        if (isCurrent()) {
+          setDailyReport(cached)
+          setDailyError(null)
+          setDailyLoading(false)
+        }
+        return
+      }
+
+      if (!silent) {
+        setDailyLoading(true)
+        setDailyError(null)
+      }
+      try {
+        const report = await fetchDailyReport(deviceId, date)
+        if (isCurrent()) {
+          setDailyReport(report)
+          setDailyError(null)
+        }
+      } catch (error) {
+        if (!silent && isCurrent()) {
+          setDailyReport(null)
+          setDailyError(getErrorMessage(error))
+        }
+      } finally {
+        if (isCurrent()) {
+          setDailyLoading(false)
+        }
       }
     },
     [],
@@ -418,7 +472,7 @@ function AppInner() {
         throw error
       }
     },
-    [applyDevices],
+    [applyDevices, t],
   )
 
   const handleClearApiToken = useCallback(() => {
@@ -462,11 +516,14 @@ function AppInner() {
     }
   }, [devices, alertLocale])
 
-  // Reset per-device state and fetch fresh data whenever the selected device changes.
+  // Reset per-device state and fetch the always-available telemetry/profile data
+  // whenever the selected device changes or authentication is refreshed.
   useEffect(() => {
-    dataTokenRef.current += 1
+    liveTokenRef.current += 1
+    historyTokenRef.current += 1
     dailyTokenRef.current += 1
     dailySendTokenRef.current += 1
+    profileTokenRef.current += 1
     setLatest(null)
     setHistory([])
     setEvents([])
@@ -494,8 +551,23 @@ function AppInner() {
       setDataLoading(false)
       return
     }
-    void loadDeviceData(selectedId, { refreshProfile: true, refreshDiagnostics: true })
-  }, [selectedId, loadDeviceData, authVersion])
+    void loadLatestAndEvents(selectedId)
+    void loadProfile(selectedId)
+  }, [selectedId, loadLatestAndEvents, loadProfile, authVersion])
+
+  // Route-driven fetching: history and daily reports only on Charts, diagnostics
+  // only while Battery & Health is mounted.
+  useEffect(() => {
+    if (!selectedId) {
+      return
+    }
+    if (page === 'charts') {
+      void loadHistory(selectedId)
+      void loadDailyReport(selectedId, dailyDateRef.current)
+    } else if (page === 'battery') {
+      lastDiagnosticsRefreshRef.current = Date.now()
+    }
+  }, [page, selectedId, authVersion, loadHistory, loadDailyReport])
 
   useEffect(() => {
     if (!autoRefresh) {
@@ -517,11 +589,26 @@ function AppInner() {
         void checkHealth()
         const deviceId = selectedIdRef.current
         if (deviceId) {
-          if (Date.now() - lastDiagnosticsRefreshRef.current >= DIAGNOSTICS_INTERVAL_MS) {
-            lastDiagnosticsRefreshRef.current = Date.now()
-            setDiagnosticsRefreshToken((value) => value + 1)
+          const currentPage = pageRef.current
+          if (currentPage === 'charts') {
+            const tasks: Promise<void>[] = [
+              loadLatestAndEvents(deviceId, { silent: true }),
+              loadHistory(deviceId, { silent: true }),
+            ]
+            if (isTodayInKyiv(dailyDateRef.current)) {
+              tasks.push(loadDailyReport(deviceId, dailyDateRef.current, { silent: true }))
+            }
+            await Promise.all(tasks)
+          } else {
+            await loadLatestAndEvents(deviceId, { silent: true })
+            if (
+              currentPage === 'battery' &&
+              Date.now() - lastDiagnosticsRefreshRef.current >= DIAGNOSTICS_INTERVAL_MS
+            ) {
+              lastDiagnosticsRefreshRef.current = Date.now()
+              setDiagnosticsRefreshToken((value) => value + 1)
+            }
           }
-          await loadDeviceData(deviceId, { silent: true, liveOnly: true })
         }
       } finally {
         refreshingRef.current = false
@@ -549,17 +636,20 @@ function AppInner() {
       document.removeEventListener('visibilitychange', handleVisibilityChange)
       setRefreshing(false)
     }
-  }, [autoRefresh, checkHealth, loadDeviceData])
+  }, [autoRefresh, checkHealth, loadLatestAndEvents, loadHistory, loadDailyReport])
 
-  const handleCreateDevice = useCallback(async (payload: DeviceCreate): Promise<Device> => {
-    const created = await createDevice(payload)
-    setDevices((current) => [...current, created])
-    setOnboardingError(null)
-    setBannerError(null)
-    pendingNoticeRef.current = t('app.notice.deviceCreated', { name: created.name })
-    setSelectedId(created.id)
-    return created
-  }, [])
+  const handleCreateDevice = useCallback(
+    async (payload: DeviceCreate): Promise<Device> => {
+      const created = await createDevice(payload)
+      setDevices((current) => [...current, created])
+      setOnboardingError(null)
+      setBannerError(null)
+      pendingNoticeRef.current = t('app.notice.deviceCreated', { name: created.name })
+      setSelectedId(created.id)
+      return created
+    },
+    [t],
+  )
 
   const handleAddMock = useCallback(async () => {
     if (addingMock) {
@@ -578,7 +668,7 @@ function AppInner() {
     } finally {
       setAddingMock(false)
     }
-  }, [addingMock, devices.length, handleCreateDevice])
+  }, [addingMock, devices.length, handleCreateDevice, t])
 
   const handlePoll = useCallback(async () => {
     const deviceId = selectedIdRef.current
@@ -607,7 +697,17 @@ function AppInner() {
               })
             : t('app.notice.pollStored'),
         )
-        await loadDeviceData(deviceId, { silent: true, refreshDiagnostics: true })
+        const currentPage = pageRef.current
+        const tasks: Promise<void>[] = [loadLatestAndEvents(deviceId, { silent: true })]
+        if (currentPage === 'charts') {
+          tasks.push(loadHistory(deviceId, { silent: true }))
+          tasks.push(loadDailyReport(deviceId, dailyDateRef.current, { silent: true }))
+        }
+        await Promise.all(tasks)
+        if (currentPage === 'battery') {
+          lastDiagnosticsRefreshRef.current = Date.now()
+          setDiagnosticsRefreshToken((value) => value + 1)
+        }
       }
     } catch (error) {
       if (selectedIdRef.current === deviceId) {
@@ -617,7 +717,7 @@ function AppInner() {
       setPolling(false)
       void checkHealth()
     }
-  }, [polling, checkHealth, loadDeviceData])
+  }, [polling, checkHealth, loadLatestAndEvents, loadHistory, loadDailyReport, t])
 
   const handleRequestDelete = useCallback(() => {
     setDeleteConfirm(true)
@@ -649,7 +749,7 @@ function AppInner() {
     } finally {
       setDeleting(false)
     }
-  }, [deleting, devices])
+  }, [deleting, devices, t])
 
   const handleOpenProfile = useCallback(() => {
     const deviceId = selectedIdRef.current
@@ -663,24 +763,24 @@ function AppInner() {
     async (payload: BatteryProfileUpdate): Promise<BatteryProfileResponse> => {
       const deviceId = selectedIdRef.current
       if (!deviceId) {
-        throw new Error('No device is selected.')
+        throw new Error(t('app.error.noDevice'))
       }
       const updated = await updateBatteryProfile(deviceId, payload)
       if (selectedIdRef.current === deviceId) {
         setProfile(updated)
         setProfileError(null)
-        await loadDeviceData(deviceId, { silent: true, refreshProfile: true })
+        void loadLatestAndEvents(deviceId, { silent: true })
       }
       return updated
     },
-    [loadDeviceData],
+    [loadLatestAndEvents, t],
   )
 
   const handleCalibrateSoc = useCallback(
     async (socPercent: number, note?: string): Promise<void> => {
       const deviceId = selectedIdRef.current
       if (!deviceId) {
-        throw new Error('No device is selected.')
+        throw new Error(t('app.error.noDevice'))
       }
       const updated = await calibrateDeviceSoc(deviceId, socPercent, note)
       if (selectedIdRef.current === deviceId) {
@@ -689,20 +789,38 @@ function AppInner() {
         setLatestError(null)
         setBannerError(null)
         setNotice(t('app.notice.calibrated', { soc: socPercent.toFixed(1) }))
-        await loadDeviceData(deviceId, { silent: true })
+        const tasks: Promise<void>[] = [loadLatestAndEvents(deviceId, { silent: true })]
+        if (pageRef.current === 'charts') {
+          tasks.push(loadHistory(deviceId, { silent: true }))
+          tasks.push(loadDailyReport(deviceId, dailyDateRef.current, { silent: true }))
+        }
+        await Promise.all(tasks)
+        if (pageRef.current === 'battery') {
+          lastDiagnosticsRefreshRef.current = Date.now()
+          setDiagnosticsRefreshToken((value) => value + 1)
+        }
       }
     },
-    [loadDeviceData],
+    [loadLatestAndEvents, loadHistory, loadDailyReport, t],
   )
 
   const handleRecalculateTelemetry = useCallback(async (): Promise<TelemetryRecalculationResponse> => {
     const deviceId = selectedIdRef.current
     if (!deviceId) {
-      throw new Error('No device is selected.')
+      throw new Error(t('app.error.noDevice'))
     }
     const result = await recalculateDeviceTelemetry(deviceId)
     if (selectedIdRef.current === deviceId) {
-      await loadDeviceData(deviceId, { silent: true })
+      const tasks: Promise<void>[] = [loadLatestAndEvents(deviceId, { silent: true })]
+      if (pageRef.current === 'charts') {
+        tasks.push(loadHistory(deviceId, { silent: true }))
+        tasks.push(loadDailyReport(deviceId, dailyDateRef.current, { silent: true }))
+      }
+      await Promise.all(tasks)
+      if (pageRef.current === 'battery') {
+        lastDiagnosticsRefreshRef.current = Date.now()
+        setDiagnosticsRefreshToken((value) => value + 1)
+      }
       if (result.updated_count > 0) {
         const noun =
           result.updated_count === 1 ? t('profile.recalc.sample') : t('profile.recalc.samples')
@@ -711,7 +829,7 @@ function AppInner() {
       }
     }
     return result
-  }, [loadDeviceData])
+  }, [loadLatestAndEvents, loadHistory, loadDailyReport, t])
 
   const handleRangeChange = useCallback(
     (next: TelemetryRangeKey) => {
@@ -719,17 +837,17 @@ function AppInner() {
       setRange(next)
       setExportError(null)
       const deviceId = selectedIdRef.current
-      if (deviceId) {
-        void loadDeviceData(deviceId, { silent: true, refreshDaily: false })
+      if (deviceId && pageRef.current === 'charts') {
+        void loadHistory(deviceId)
       }
     },
-    [loadDeviceData],
+    [loadHistory],
   )
 
   const handleExportCsv = useCallback(async (): Promise<void> => {
     const deviceId = selectedIdRef.current
     if (!deviceId) {
-      setExportError('No device is selected.')
+      setExportError(t('app.error.noDevice'))
       return
     }
     setExporting(true)
@@ -745,12 +863,11 @@ function AppInner() {
     } finally {
       setExporting(false)
     }
-  }, [])
+  }, [t])
 
   const handleDailyDateChange = useCallback(
     (next: string) => {
-      const token = dailyTokenRef.current + 1
-      dailyTokenRef.current = token
+      dailyTokenRef.current += 1
       dailySendTokenRef.current += 1
       dailyDateRef.current = next
       setDailyDate(next)
@@ -761,47 +878,19 @@ function AppInner() {
       setDailySendMessage(null)
       setDailySendError(null)
       const deviceId = selectedIdRef.current
-      if (!deviceId) {
+      if (!deviceId || pageRef.current !== 'charts') {
         return
       }
-      const cached = isTodayInKyiv(next) ? null : getCachedDailyReport(deviceId, next)
-      if (cached) {
-        setDailyReport(cached)
-        setDailyError(null)
-        return
-      }
-      const isCurrent = () =>
-        selectedIdRef.current === deviceId &&
-        dailyTokenRef.current === token &&
-        dailyDateRef.current === next
-      setDailyLoading(true)
-      void fetchDailyReport(deviceId, next)
-        .then((report) => {
-          if (isCurrent()) {
-            setDailyReport(report)
-            setDailyError(null)
-          }
-        })
-        .catch((error: unknown) => {
-          if (isCurrent()) {
-            setDailyReport(null)
-            setDailyError(getErrorMessage(error))
-          }
-        })
-        .finally(() => {
-          if (isCurrent()) {
-            setDailyLoading(false)
-          }
-        })
+      void loadDailyReport(deviceId, next)
     },
-    [],
+    [loadDailyReport],
   )
 
   const handleSendDailyCharts = useCallback(async (): Promise<void> => {
     const deviceId = selectedIdRef.current
     if (!deviceId || sendingDaily) {
       if (!deviceId) {
-        setDailySendError('No device is selected.')
+        setDailySendError(t('app.error.noDevice'))
       }
       return
     }
@@ -837,7 +926,7 @@ function AppInner() {
         setSendingDaily(false)
       }
     }
-  }, [alertLocale, sendingDaily])
+  }, [alertLocale, sendingDaily, t])
 
   const handleRetryProfile = useCallback(() => {
     const deviceId = selectedIdRef.current
@@ -848,10 +937,22 @@ function AppInner() {
 
   const handleRetryDeviceData = useCallback(() => {
     const deviceId = selectedIdRef.current
-    if (deviceId) {
-      void loadDeviceData(deviceId)
+    if (!deviceId) {
+      return
     }
-  }, [loadDeviceData])
+    void loadLatestAndEvents(deviceId)
+    if (pageRef.current === 'charts') {
+      void loadHistory(deviceId)
+      void loadDailyReport(deviceId, dailyDateRef.current)
+    }
+  }, [loadLatestAndEvents, loadHistory, loadDailyReport])
+
+  const handleRetryHistory = useCallback(() => {
+    const deviceId = selectedIdRef.current
+    if (deviceId) {
+      void loadHistory(deviceId)
+    }
+  }, [loadHistory])
 
   const closeAddDevice = useCallback(() => setAddOpen(false), [])
   const closeProfile = useCallback(() => setProfileOpen(false), [])
@@ -897,13 +998,33 @@ function AppInner() {
       )
     }
 
-    if (devices.length === 0) {
+    if (devices.length === 0 && page !== 'settings') {
       return (
         <OnboardingEmptyState
           onAddMock={() => void handleAddMock()}
           adding={addingMock}
           error={onboardingError}
           onOpenAddDevice={() => setAddOpen(true)}
+        />
+      )
+    }
+
+    if (page === 'settings') {
+      return (
+        <SettingsPage
+          health={health}
+          backendVersion={backendVersion}
+          autoRefresh={autoRefresh}
+          onToggleAutoRefresh={setAutoRefresh}
+          selectedDevice={selectedDevice}
+          onOpenAddDevice={() => setAddOpen(true)}
+          deleteConfirm={deleteConfirm}
+          onRequestDelete={handleRequestDelete}
+          onCancelDelete={handleCancelDelete}
+          onConfirmDelete={() => void handleConfirmDelete()}
+          deleting={deleting}
+          hasApiToken={hasApiToken}
+          onClearApiToken={handleClearApiToken}
         />
       )
     }
@@ -918,193 +1039,181 @@ function AppInner() {
       )
     }
 
-    if (dataLoading && !latest && !noTelemetry && !latestError) {
-      return (
-        <section className="loading-card" role="status" aria-live="polite">
-          <Loader2 size={22} className="spin" aria-hidden="true" />
-          <div>
-            <strong>{t('empty.loading.telemetry', { device: selectedDevice.name })}</strong>
-            <p>{t('empty.loading.telemetryBody')}</p>
-          </div>
-        </section>
-      )
-    }
+    if (page === 'overview') {
+      if (dataLoading && !latest && !noTelemetry && !latestError) {
+        return (
+          <section className="loading-card" role="status" aria-live="polite">
+            <Loader2 size={22} className="spin" aria-hidden="true" />
+            <div>
+              <strong>{t('empty.loading.telemetry', { device: selectedDevice.name })}</strong>
+              <p>{t('empty.loading.telemetryBody')}</p>
+            </div>
+          </section>
+        )
+      }
 
-    if (noTelemetry) {
+      if (noTelemetry) {
+        return (
+          <NoTelemetryEmptyState
+            deviceName={selectedDevice.name}
+            onPoll={() => void handlePoll()}
+            polling={polling}
+            error={pollError}
+          />
+        )
+      }
+
+      if (!latest) {
+        return (
+          <section className="empty-card error-card" role="alert">
+            <span className="error-card-icon" aria-hidden="true">
+              <AlertTriangle size={26} />
+            </span>
+            <p className="eyebrow">{t('empty.telemetry.eyebrow')}</p>
+            <h2 className="empty-title">
+              {t('empty.telemetry.title', { device: selectedDevice.name })}
+            </h2>
+            <p className="empty-copy">{latestError ?? t('empty.telemetry.unexpected')}</p>
+            <div className="empty-actions">
+              <button
+                type="button"
+                className="btn btn-primary btn-lg"
+                onClick={handleRetryDeviceData}
+              >
+                <RefreshCw size={17} aria-hidden="true" />
+                {t('common.retry')}
+              </button>
+            </div>
+          </section>
+        )
+      }
+
       return (
-        <NoTelemetryEmptyState
-          deviceName={selectedDevice.name}
-          onPoll={() => void handlePoll()}
-          polling={polling}
-          error={pollError}
+        <OverviewPage
+          latest={latest}
+          events={events}
+          eventsError={eventsError}
+          onRetry={handleRetryDeviceData}
+          latestError={latestError}
+          pollError={pollError}
+          onDismissPollError={() => setPollError(null)}
         />
       )
     }
 
-    if (!latest) {
+    if (page === 'charts') {
       return (
-        <section className="empty-card error-card" role="alert">
-          <span className="error-card-icon" aria-hidden="true">
-            <AlertTriangle size={26} />
-          </span>
-          <p className="eyebrow">{t('empty.telemetry.eyebrow')}</p>
-          <h2 className="empty-title">
-            {t('empty.telemetry.title', { device: selectedDevice.name })}
-          </h2>
-          <p className="empty-copy">{latestError ?? t('empty.telemetry.unexpected')}</p>
-          <div className="empty-actions">
-            <button
-              type="button"
-              className="btn btn-primary btn-lg"
-              onClick={handleRetryDeviceData}
-            >
-              <RefreshCw size={17} aria-hidden="true" />
-              {t('common.retry')}
-            </button>
-          </div>
-        </section>
+        <Suspense fallback={<ChartsSkeleton />}>
+          <ChartsPage
+            history={history}
+            historyError={historyError}
+            latest={latest?.sample ?? null}
+            runtimeHours={latest?.runtime_hours ?? null}
+            onRetry={handleRetryHistory}
+            range={range}
+            onRangeChange={handleRangeChange}
+            onExportCsv={handleExportCsv}
+            exporting={exporting}
+            exportError={exportError}
+            dailyReport={dailyReport}
+            dailyLoading={dailyLoading}
+            dailyError={dailyError}
+            dailyDate={dailyDate}
+            onDailyDateChange={handleDailyDateChange}
+            onSendDailyCharts={handleSendDailyCharts}
+            sendingDaily={sendingDaily}
+            dailySendMessage={dailySendMessage}
+            dailySendError={dailySendError}
+          />
+        </Suspense>
       )
     }
 
     return (
-      <>
-        {latestError ? (
-          <div className="banner banner-error banner-inline" role="alert">
-            <AlertTriangle size={16} aria-hidden="true" />
-            <span>{t('app.error.refreshFailed', { error: latestError })}</span>
-            <button type="button" className="banner-action" onClick={handleRetryDeviceData}>
-              {t('common.retry')}
-            </button>
-          </div>
-        ) : null}
-
-        {pollError ? (
-          <div className="banner banner-error banner-inline" role="alert">
-            <AlertTriangle size={16} aria-hidden="true" />
-            <span>{t('app.error.pollFailed', { error: pollError })}</span>
-            <button
-              type="button"
-              className="icon-btn icon-btn-sm"
-              onClick={() => setPollError(null)}
-              aria-label={t('common.dismiss')}
-            >
-              <X size={14} aria-hidden="true" />
-            </button>
-          </div>
-        ) : null}
-
-        <KpiGrid latest={latest} />
-
-        <TelemetryCharts
-          history={history}
-          historyError={historyError}
-          latest={latest.sample}
-          runtimeHours={latest.runtime_hours}
-          onRetry={handleRetryDeviceData}
-          range={range}
-          onRangeChange={handleRangeChange}
-          onExportCsv={handleExportCsv}
-          exporting={exporting}
-          exportError={exportError}
-        />
-
-        <section className="lower-grid" aria-label={t('profile.title')}>
-          <ProfileSummary
-            profile={profile}
-            loading={profileLoading}
-            error={profileError}
-            currentSoc={latest.sample.calc_soc}
-            onRetry={handleRetryProfile}
-            onEdit={handleOpenProfile}
-            onCalibrate={handleCalibrateSoc}
-            onRecalculate={handleRecalculateTelemetry}
-          />
-          <EventsPanel events={events} error={eventsError} onRetry={handleRetryDeviceData} />
-        </section>
-        <DailyCharts
-          report={dailyReport}
-          loading={dailyLoading}
-          error={dailyError}
-          date={dailyDate}
-          onDateChange={handleDailyDateChange}
-          onSendTelegram={handleSendDailyCharts}
-          sending={sendingDaily}
-          sendMessage={dailySendMessage}
-          sendError={dailySendError}
-        />
-        {selectedId ? (
-          <DiagnosticsPanel
-            deviceId={selectedId}
-            refreshToken={diagnosticsRefreshToken}
-          />
-        ) : null}
-      </>
+      <BatteryPage
+        deviceId={selectedId}
+        profile={profile}
+        profileLoading={profileLoading}
+        profileError={profileError}
+        currentSoc={latest?.sample.calc_soc ?? null}
+        onRetryProfile={handleRetryProfile}
+        onOpenProfile={handleOpenProfile}
+        onCalibrate={handleCalibrateSoc}
+        onRecalculate={handleRecalculateTelemetry}
+        diagnosticsRefreshToken={diagnosticsRefreshToken}
+      />
     )
   }
 
   return (
-    <div className="app-shell">
-      <Header
+    <div className="app-layout">
+      <Sidebar
+        page={page}
+        onNavigate={navigate}
+        mobileOpen={mobileNavOpen}
+        onCloseMobile={closeMobileNav}
         health={health}
-        devices={devices}
-        selectedDeviceId={selectedId}
-        onSelectDevice={setSelectedId}
-        onOpenAddDevice={() => setAddOpen(true)}
-        onPoll={() => void handlePoll()}
-        polling={polling}
-        autoRefresh={autoRefresh}
-        onToggleAutoRefresh={setAutoRefresh}
-        refreshing={refreshing}
-        onOpenProfile={handleOpenProfile}
-        onRequestDelete={handleRequestDelete}
-        deleteConfirm={deleteConfirm}
-        onCancelDelete={handleCancelDelete}
-        onConfirmDelete={() => void handleConfirmDelete()}
-        deleting={deleting}
-        hasApiToken={hasApiToken}
-        onClearApiToken={handleClearApiToken}
+        backendVersion={backendVersion}
+        selectedDevice={selectedDevice}
       />
 
-      <main className="page">
-        {notice ? (
-          <div className="banner banner-success" role="status">
-            <CheckCircle2 size={16} aria-hidden="true" />
-            <span>{notice}</span>
-            <button
-              type="button"
-              className="icon-btn icon-btn-sm"
-              onClick={() => setNotice(null)}
-              aria-label={t('common.dismiss')}
-            >
-              <X size={14} aria-hidden="true" />
-            </button>
-          </div>
-        ) : null}
+      <div className="app-main">
+        <Header
+          page={page}
+          onOpenMenu={() => setMobileNavOpen(true)}
+          devices={devices}
+          selectedDeviceId={selectedId}
+          onSelectDevice={setSelectedId}
+          onPoll={() => void handlePoll()}
+          polling={polling}
+          autoRefresh={autoRefresh}
+          onToggleAutoRefresh={setAutoRefresh}
+          refreshing={refreshing}
+        />
 
-        {bannerError ? (
-          <div className="banner banner-error" role="alert">
-            <AlertTriangle size={16} aria-hidden="true" />
-            <span>{bannerError}</span>
-            <button
-              type="button"
-              className="icon-btn icon-btn-sm"
-              onClick={() => setBannerError(null)}
-              aria-label={t('common.dismiss')}
-            >
-              <X size={14} aria-hidden="true" />
-            </button>
-          </div>
-        ) : null}
+        <main className="page">
+          <p className="page-description">{t(PAGE_DESCRIPTION_KEYS[page])}</p>
 
-        {renderContent()}
-      </main>
+          {notice ? (
+            <div className="banner banner-success" role="status">
+              <CheckCircle2 size={16} aria-hidden="true" />
+              <span>{notice}</span>
+              <button
+                type="button"
+                className="icon-btn icon-btn-sm"
+                onClick={() => setNotice(null)}
+                aria-label={t('common.dismiss')}
+              >
+                <X size={14} aria-hidden="true" />
+              </button>
+            </div>
+          ) : null}
 
-      <footer className="page-footer">
-        <span>{t('app.footer.tagline')}</span>
-        <span>
-          {t('app.footer.source')} <code>/api/v1</code>
-        </span>
-      </footer>
+          {bannerError ? (
+            <div className="banner banner-error" role="alert">
+              <AlertTriangle size={16} aria-hidden="true" />
+              <span>{bannerError}</span>
+              <button
+                type="button"
+                className="icon-btn icon-btn-sm"
+                onClick={() => setBannerError(null)}
+                aria-label={t('common.dismiss')}
+              >
+                <X size={14} aria-hidden="true" />
+              </button>
+            </div>
+          ) : null}
+
+          {renderContent()}
+        </main>
+
+        <footer className="page-footer">
+          <span>{t('app.footer.tagline')}</span>
+          <span>
+            {t('app.footer.source')} <code>/api/v1</code>
+          </span>
+        </footer>
+      </div>
 
       {addOpen ? (
         <AddDeviceModal onClose={closeAddDevice} onCreate={handleCreateDevice} />

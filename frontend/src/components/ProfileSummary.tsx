@@ -183,9 +183,9 @@ export function ProfileSummary({
                 className={expanded ? 'chevron-open' : undefined}
               />
               {t('profile.label.chemistry')}: {chemistryLabel(profile.resolved.chemistry, locale)} ·{' '}
-              {profile.resolved.nominal_voltage} {locale === 'uk' ? 'В' : 'V'} ·{' '}
+              {profile.resolved.nominal_voltage} {t('unit.v')} ·{' '}
               {formatNumber(profile.resolved.capacity_ah, 0, '—', locale)}{' '}
-              {locale === 'uk' ? 'А·год' : 'Ah'}
+              {t('unit.ah')}
             </button>
 
             <dl className={`resolved-grid ${expanded ? '' : 'resolved-grid-collapsed'}`}>
@@ -203,7 +203,7 @@ export function ProfileSummary({
               <div className="resolved-item">
                 <dt className="resolved-label">{t('profile.label.nominalVoltage')}</dt>
                 <dd className="resolved-value">
-                  {profile.resolved.nominal_voltage} {locale === 'uk' ? 'В' : 'V'}
+                  {profile.resolved.nominal_voltage} {t('unit.v')}
                   {profile.nominal_voltage === null ? (
                     <span className="resolved-tag">{t('profile.tag.auto')}</span>
                   ) : (
@@ -215,7 +215,7 @@ export function ProfileSummary({
                 <dt className="resolved-label">{t('profile.label.capacity')}</dt>
                 <dd className="resolved-value">
                   {formatNumber(profile.resolved.capacity_ah, 1, '—', locale)}{' '}
-                  {locale === 'uk' ? 'А·год' : 'Ah'}
+                  {t('unit.ah')}
                   {profile.capacity_ah === null ? (
                     <span className="resolved-tag">{t('profile.tag.default')}</span>
                   ) : (
@@ -227,7 +227,7 @@ export function ProfileSummary({
                 <dt className="resolved-label">{t('profile.label.fullCharge')}</dt>
                 <dd className="resolved-value">
                   {formatNumber(profile.resolved.full_charge_voltage, 2, '—', locale)}{' '}
-                  {locale === 'uk' ? 'В' : 'V'}
+                  {t('unit.v')}
                   {profile.full_charge_voltage === null ? (
                     <span className="resolved-tag">{t('profile.tag.default')}</span>
                   ) : (
@@ -239,7 +239,7 @@ export function ProfileSummary({
                 <dt className="resolved-label">{t('profile.label.cutoff')}</dt>
                 <dd className="resolved-value">
                   {formatNumber(profile.resolved.cutoff_voltage, 2, '—', locale)}{' '}
-                  {locale === 'uk' ? 'В' : 'V'}
+                  {t('unit.v')}
                   {profile.cutoff_voltage === null ? (
                     <span className="resolved-tag">{t('profile.tag.default')}</span>
                   ) : (
@@ -262,7 +262,7 @@ export function ProfileSummary({
                 <dt className="resolved-label">{t('profile.label.tailCurrent')}</dt>
                 <dd className="resolved-value">
                   {formatNumber(profile.resolved.tail_current_amps, 2, '—', locale)}{' '}
-                  {locale === 'uk' ? 'А' : 'A'}
+                  {t('unit.a')}
                   {profile.tail_current_amps === null ? (
                     <span className="resolved-tag">{t('profile.tag.default')}</span>
                   ) : (
@@ -274,7 +274,7 @@ export function ProfileSummary({
                 <dt className="resolved-label">{t('profile.label.internalResistance')}</dt>
                 <dd className="resolved-value">
                   {formatNumber(profile.resolved.internal_resistance_ohms, 4, '—', locale)}{' '}
-                  {locale === 'uk' ? 'Ом' : 'Ω'}
+                  {t('unit.ohm')}
                   {profile.internal_resistance_ohms === null ? (
                     <span className="resolved-tag">{t('profile.tag.default')}</span>
                   ) : (

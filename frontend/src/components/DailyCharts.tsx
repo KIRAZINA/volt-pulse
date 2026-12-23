@@ -99,8 +99,8 @@ export function DailyCharts({
   const usesWatts = consumption.hasMeasured || consumption.hasEstimated
   const usesPercent = consumption.hasPercent
   const usesSecondaryPercent = usesWatts && usesPercent
-  const wattUnit = locale === 'uk' ? 'Вт' : 'W'
-  const voltUnit = locale === 'uk' ? 'В' : 'V'
+  const wattUnit = t('unit.w')
+  const voltUnit = t('unit.v')
   const primarySuffix = usesWatts ? wattUnit : usesPercent ? '%' : ''
   const sendDisabled = sending || loading || !report
 

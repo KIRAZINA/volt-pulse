@@ -271,10 +271,10 @@ export function ProfileDrawer({
     }
   }
 
-  const voltUnit = locale === 'uk' ? 'В' : 'V'
-  const ampUnit = locale === 'uk' ? 'А' : 'A'
-  const ohmUnit = locale === 'uk' ? 'Ом' : 'Ω'
-  const ahUnit = locale === 'uk' ? 'А·год' : 'Ah'
+  const voltUnit = t('unit.v')
+  const ampUnit = t('unit.a')
+  const ohmUnit = t('unit.ohm')
+  const ahUnit = t('unit.ah')
 
   return (
     <div

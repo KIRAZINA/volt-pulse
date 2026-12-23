@@ -34,7 +34,7 @@ export function RuntimeCard({ latest }: RuntimeCardProps) {
   if (chargingEta) {
     value = formatRuntime(chargeMinutes / 60, locale)
     caption = t('runtime.charging', {
-      current: formatSigned(sample.battery_current, 1, locale === 'uk' ? ' А' : ' A', locale),
+      current: formatSigned(sample.battery_current, 1, ` ${t('unit.a')}`, locale),
     })
   } else if (full) {
     value = t('runtime.full')
