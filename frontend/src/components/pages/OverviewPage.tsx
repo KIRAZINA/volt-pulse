@@ -6,6 +6,7 @@ import { CurrentConsumptionCard } from '../CurrentConsumptionCard'
 import { EventsPanel } from '../EventsPanel'
 import { KpiGrid } from '../KpiGrid'
 import { PowerStatus } from '../PowerStatus'
+import { SystemStatusCard } from '../SystemStatusCard'
 
 interface OverviewPageProps {
   latest: LatestTelemetryResponse
@@ -57,10 +58,18 @@ export function OverviewPage({
 
       <KpiGrid latest={latest} />
 
-      <CurrentConsumptionCard
-        loadPowerW={latest.sample.load_watts}
-        loadPct={latest.sample.load_percent}
-      />
+      <div className="overview-status-row">
+        <CurrentConsumptionCard
+          loadPowerW={latest.sample.load_watts}
+          loadPct={latest.sample.load_percent}
+          batteryVoltage={latest.sample.battery_voltage}
+          batteryCurrent={latest.sample.battery_current}
+          gridVoltage={latest.sample.grid_voltage}
+          pvWatts={latest.sample.pv_watts}
+          mode={latest.sample.mode}
+        />
+        <SystemStatusCard latest={latest} />
+      </div>
 
       <PowerStatus latest={latest} />
 

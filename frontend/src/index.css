@@ -3159,8 +3159,125 @@ code {
   margin-bottom: 0;
 }
 
+.overview-status-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  align-items: stretch;
+}
+
+@media (min-width: 720px) {
+  .overview-status-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 .consumption-card {
   width: 100%;
+  min-height: 100%;
+}
+
+.consumption-card-estimated .consumption-value {
+  color: var(--amber);
+}
+
+.consumption-card-pct .consumption-value {
+  color: var(--accent);
+}
+
+.consumption-estimate-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(251, 191, 36, 0.3);
+  background: rgba(251, 191, 36, 0.12);
+  color: var(--amber);
+  font-size: 0.68rem;
+  font-weight: 750;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.consumption-badges {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+}
+
+.system-status-card {
+  --status-tone: var(--muted);
+  --status-bg: rgba(129, 149, 176, 0.1);
+  --status-border: rgba(129, 149, 176, 0.24);
+  width: 100%;
+  min-height: 100%;
+}
+
+.system-status-running-on-battery {
+  --status-tone: var(--amber);
+  --status-bg: rgba(251, 191, 36, 0.1);
+  --status-border: rgba(251, 191, 36, 0.26);
+}
+
+.system-status-charging-from-grid {
+  --status-tone: var(--teal);
+  --status-bg: rgba(45, 212, 191, 0.1);
+  --status-border: rgba(45, 212, 191, 0.26);
+}
+
+.system-status-powered-by-grid {
+  --status-tone: var(--green);
+  --status-bg: rgba(52, 211, 153, 0.1);
+  --status-border: rgba(52, 211, 153, 0.26);
+}
+
+.system-status-icon {
+  color: var(--status-tone);
+  background: var(--status-bg);
+  border-color: var(--status-border);
+}
+
+.system-status-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px 20px 18px;
+}
+
+.system-status-state-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.system-status-dot {
+  width: 9px;
+  height: 9px;
+  flex: none;
+  border-radius: 999px;
+  background: var(--status-tone);
+  box-shadow: 0 0 0 4px var(--status-bg);
+}
+
+.system-status-state {
+  font-size: 1.05rem;
+  font-weight: 720;
+  letter-spacing: -0.01em;
+  line-height: 1.25;
+  color: var(--status-tone);
+}
+
+.system-status-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.system-status-metrics .reading-value {
+  font-size: 1.45rem;
 }
 
 .consumption-head {
@@ -3670,7 +3787,8 @@ code {
     padding-right: 15px;
   }
 
-  .consumption-body {
+  .consumption-body,
+  .system-status-body {
     padding: 14px 15px 16px;
   }
 

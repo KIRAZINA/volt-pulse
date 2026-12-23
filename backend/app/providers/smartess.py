@@ -18,6 +18,7 @@ Passwords, secrets, tokens, signatures, and salts are never logged or stored in
 from __future__ import annotations
 
 import hashlib
+import hmac
 import logging
 import math
 import re
@@ -51,6 +52,7 @@ AUTH_ACTION = "authSource"
 DEVICE_LIST_ACTION = "webQueryDeviceEs"
 LAST_DATA_ACTION = "querySPDeviceLastData"
 ENERGY_FLOW_ACTION = "queryDeviceEnergyFlow"
+ENERGY_FLOW_PATH = "/ppe/api/auth/web/queryDeviceEnergyFlow"
 
 # Modern web-portal login endpoint (JSON POST) captured from DessMonitor.
 WEB_AUTH_PATH = "/ppr/web/dis/account/pub/authSource"
@@ -171,6 +173,7 @@ _FIELD_ALIASES: dict[str, tuple[str, ...]] = {
         "pv input power",
         "pv total power",
         "pv charging power",
+        "pv output power",
         "pv_power",
         "pvpower",
         "solar power",
@@ -271,6 +274,11 @@ def build_auth_signature(salt: str, password: str, action: str = AUTH_ACTION) ->
 def build_request_signature(salt: str, secret: str, token: str, action: str) -> str:
     """Compute ``sha1(salt + secret + token + action)`` for signed requests."""
     return sha1_hex(f"{salt}{secret}{token}{action}")
+
+
+def build_microservice_signature(path: str, secret: str) -> str:
+    """Compute the HMAC-SHA256 header signature used by modern web microservices."""
+    return hmac.new(secret.encode("utf-8"), path.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
 def normalize_label(label: str) -> str:
@@ -657,6 +665,7 @@ class SmartEssProvider(BaseInverterProvider):
         if timeout_seconds is not None and timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be positive.")
         self._base_url = resolved.smartess_base_url
+        self._api_base_url = resolved.smartess_api_base_url.rstrip("/")
         configured_auth_url = _clean_text(resolved.smartess_auth_url)
         if configured_auth_url is None and WEB_AUTH_PATH in resolved.smartess_base_url:
             configured_auth_url = resolved.smartess_base_url
@@ -818,7 +827,7 @@ class SmartEssProvider(BaseInverterProvider):
         energy_skipped = False
         if self._needs_energy_flow(last_fields):
             try:
-                energy_payload = await self._signed_get(session, ENERGY_FLOW_ACTION, identity)
+                energy_payload = await self._fetch_energy_flow(session, identity)
             except ProviderAuthenticationError:
                 raise
             except ProviderError as exc:
@@ -905,6 +914,50 @@ class SmartEssProvider(BaseInverterProvider):
     ) -> dict[str, Any]:
         params, sensitive = self._signed_params(session, action, extra)
         return await self._get_json(action, params, sensitive=sensitive)
+
+    async def _fetch_energy_flow(
+        self,
+        session: AuthSession,
+        identity: Mapping[str, str],
+    ) -> dict[str, Any]:
+        """Fetch energy-flow readings through the modern web microservice when available.
+
+        Modern DessMonitor web-portal sessions authenticate against
+        ``api.valueclouds.com`` and call ``/ppe/api/auth/web/...`` endpoints with
+        ``token`` and HMAC-SHA256 ``sign`` headers. The legacy ``/public/``
+        endpoint does not recognize ``queryDeviceEnergyFlow`` on those hosts, so
+        use the microservice for modern sessions and keep the signed query-string
+        action for legacy/regional hosts.
+        """
+        if self._auth_url is None:
+            return await self._signed_get(session, ENERGY_FLOW_ACTION, identity)
+        self._ensure_session(session)
+        secret = _clean_text(session.metadata.get("secret")) or ""
+        token = session.token
+        sign = build_microservice_signature(ENERGY_FLOW_PATH, secret)
+        params = {
+            key: identity[key]
+            for key in ("devcode", "pn", "devaddr", "sn")
+            if _clean_text(identity.get(key)) is not None
+        }
+        sensitive = [secret, token, sign]
+        for key in ("devcode", "pn", "sn"):
+            identifier = params.get(key)
+            if identifier and len(identifier) >= 4:
+                sensitive.append(identifier)
+        return await self._request_json(
+            "GET",
+            f"{self._api_base_url}{ENERGY_FLOW_PATH}",
+            action=ENERGY_FLOW_ACTION,
+            params=params,
+            headers={
+                "token": token,
+                "sign": sign,
+                "project": "DESS",
+                "i18n": "en_US",
+            },
+            sensitive=tuple(sensitive),
+        )
 
     def _signed_params(
         self,

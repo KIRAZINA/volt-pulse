@@ -170,6 +170,8 @@ class Settings(BaseSettings):
     # Modern web-portal authentication endpoint. Login uses a signed JSON POST
     # here while device/telemetry calls stay on ``base_url``.
     smartess_auth_url: str | None = "https://api.valueclouds.com/ppr/web/dis/account/pub/authSource"
+    # Microservice origin used by the modern web portal for energy-flow reads.
+    smartess_api_base_url: str = Field(default="https://api.valueclouds.com", min_length=1)
     smartess_username: str | None = None
     smartess_password: SecretStr | None = None
     smartess_company_key: str = Field(default="bnrl_frRFjEz8Mkn", min_length=1)
@@ -213,7 +215,9 @@ class Settings(BaseSettings):
             return stripped or None
         return value
 
-    @field_validator("smartess_base_url", "smartess_company_key", mode="before")
+    @field_validator(
+        "smartess_base_url", "smartess_api_base_url", "smartess_company_key", mode="before"
+    )
     @classmethod
     def _strip_required_text(cls, value: object) -> object:
         return value.strip() if isinstance(value, str) else value

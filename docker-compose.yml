@@ -34,6 +34,7 @@ services:
       MAX_SOC_GAP_SECONDS: ${MAX_SOC_GAP_SECONDS:-1800}
       SMARTESS_BASE_URL: ${SMARTESS_BASE_URL:-https://web.dessmonitor.com/public/}
       SMARTESS_AUTH_URL: ${SMARTESS_AUTH_URL:-https://api.valueclouds.com/ppr/web/dis/account/pub/authSource}
+      SMARTESS_API_BASE_URL: ${SMARTESS_API_BASE_URL:-https://api.valueclouds.com}
       SMARTESS_USERNAME: ${SMARTESS_USERNAME:-}
       SMARTESS_PASSWORD: ${SMARTESS_PASSWORD:-}
       SMARTESS_COMPANY_KEY: ${SMARTESS_COMPANY_KEY:-bnrl_frRFjEz8Mkn}

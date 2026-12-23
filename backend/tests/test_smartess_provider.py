@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import logging
 from collections.abc import Callable
@@ -22,9 +23,11 @@ from app.providers.smartess import (
     AUTH_ACTION,
     DEVICE_LIST_ACTION,
     ENERGY_FLOW_ACTION,
+    ENERGY_FLOW_PATH,
     LAST_DATA_ACTION,
     SmartEssProvider,
     build_auth_signature,
+    build_microservice_signature,
     build_request_signature,
     compose_external_device_id,
     generate_salt,
@@ -40,6 +43,7 @@ FIXED_NOW = 1_700_000_000.0
 FIXED_SALT = str(int(FIXED_NOW * 1000))
 FIXED_TIMESTAMP = datetime.fromtimestamp(FIXED_NOW, tz=UTC)
 BASE_URL = "https://smartess.example.test/public/"
+API_BASE_URL = "https://api.smartess.example.test"
 TEST_USERNAME = "operator@example.test"
 TEST_PASSWORD = "test-password-not-real"
 TEST_COMPANY_KEY = "test-company-key"
@@ -60,6 +64,7 @@ def _make_settings(**overrides: object) -> Settings:
         # Most provider tests exercise the legacy signed-GET login flow; the
         # modern JSON login flow is enabled explicitly where it is tested.
         "smartess_auth_url": None,
+        "smartess_api_base_url": API_BASE_URL,
         "smartess_username": TEST_USERNAME,
         "smartess_password": TEST_PASSWORD,
         "smartess_company_key": TEST_COMPANY_KEY,
@@ -204,6 +209,12 @@ def test_signature_generation_is_deterministic() -> None:
     assert build_request_signature(FIXED_SALT, secret, token, DEVICE_LIST_ACTION) != signature
     assert build_request_signature(FIXED_SALT, "other-secret", token, LAST_DATA_ACTION) != signature
     assert build_request_signature(FIXED_SALT, secret, "other-token", LAST_DATA_ACTION) != signature
+
+    expected_microservice = hmac.new(
+        secret.encode(), ENERGY_FLOW_PATH.encode(), hashlib.sha256
+    ).hexdigest()
+    assert build_microservice_signature(ENERGY_FLOW_PATH, secret) == expected_microservice
+    assert build_microservice_signature(LAST_DATA_ACTION, secret) != expected_microservice
 
 
 def test_device_id_composition_round_trip_and_payload_sanitization() -> None:
@@ -1030,6 +1041,8 @@ async def test_fetch_latest_keeps_load_watts_none_when_ac_output_power_is_absent
 
 
 async def test_fetch_latest_parses_modern_pars_groups() -> None:
+    flow_requests: list[httpx.Request] = []
+
     def handler(request: httpx.Request) -> httpx.Response:
         if request.method == "POST":
             return _modern_auth_ok(token="tok-pars", secret="sec-pars")
@@ -1110,23 +1123,49 @@ async def test_fetch_latest_parses_modern_pars_groups() -> None:
                     },
                 },
             )
-        if action == ENERGY_FLOW_ACTION:
+        if request.url.host == "api.smartess.example.test":
+            flow_requests.append(request)
+            assert request.url.path == ENERGY_FLOW_PATH
             return httpx.Response(
                 200,
                 json={
                     "code": 0,
                     "success": True,
-                    "data": {"gts": "2026-12-20T12:00:00Z", "pars": {}},
+                    "data": {
+                        "bc_status": [
+                            {
+                                "par": "load_active_power",
+                                "val": "0.3450",
+                                "unit": "kW",
+                                "status": -1,
+                            }
+                        ]
+                    },
                 },
             )
+        if action == ENERGY_FLOW_ACTION:
+            raise AssertionError("modern sessions must use the microservice energy flow endpoint")
         raise AssertionError(f"unexpected action {action}")
 
     provider = _make_provider(handler, smartess_auth_url="https://auth.example.test/authSource")
     session = await provider.authenticate(dict(_credentials()))
     snapshot = await provider.fetch_latest(session, DEVICE)
 
+    assert len(flow_requests) == 1
+    flow_request = flow_requests[0]
+    assert flow_request.method == "GET"
+    assert flow_request.url.params["devcode"] == "DC-TEST-1"
+    assert flow_request.url.params["pn"] == "PN-TEST-1"
+    assert flow_request.url.params["devaddr"] == "1"
+    assert flow_request.url.params["sn"] == "SN-TEST-1"
+    assert flow_request.headers["token"] == "tok-pars"
+    assert flow_request.headers["sign"] == build_microservice_signature(
+        ENERGY_FLOW_PATH, "sec-pars"
+    )
+    assert flow_request.headers["project"] == "DESS"
     assert snapshot.grid_voltage == 230.4
     assert snapshot.grid_frequency == 50.0
+    assert snapshot.load_watts == pytest.approx(345.0)
     assert snapshot.load_percent == 35.0
     assert snapshot.pv_voltage == 61.5
     assert snapshot.pv_watts == 820.0
@@ -1135,6 +1174,122 @@ async def test_fetch_latest_parses_modern_pars_groups() -> None:
     assert snapshot.battery_power == 183.4
     assert snapshot.raw_soc == 78.0
     assert snapshot.mode is InverterMode.GRID
+    assert snapshot.raw_payload["energy_flow_skipped"] is False
+
+
+async def test_fetch_latest_fetches_modern_energy_flow_when_load_watts_missing() -> None:
+    flow_requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            return _modern_auth_ok(token="tok-live", secret="sec-live")
+        action = request.url.params.get("action")
+        if action == LAST_DATA_ACTION:
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "success": True,
+                    "data": {
+                        "gts": 1798018735052,
+                        "pars": {
+                            "gd_": [
+                                {
+                                    "id": "gd_grid_voltage",
+                                    "par": "Grid voltage",
+                                    "unit": "V",
+                                    "val": "0.00",
+                                }
+                            ],
+                            "pv_": [
+                                {
+                                    "id": "pv_output_power",
+                                    "par": "PV Charging power",
+                                    "unit": "W",
+                                    "val": "0.00",
+                                }
+                            ],
+                            "bt_": [
+                                {
+                                    "id": "bt_battery_voltage",
+                                    "par": "Battery voltage",
+                                    "unit": "V",
+                                    "val": "26.30",
+                                },
+                                {
+                                    "id": "bt_charging_current",
+                                    "par": "Battery charging current",
+                                    "unit": "A",
+                                    "val": "0.00",
+                                },
+                                {
+                                    "id": "bt_discharge_current",
+                                    "par": "Battery discharge current",
+                                    "unit": "A",
+                                    "val": "12.00",
+                                },
+                            ],
+                            "bc_": [
+                                {
+                                    "id": "bc_load_percent",
+                                    "par": "Output load percent",
+                                    "unit": "%",
+                                    "val": "10.00",
+                                }
+                            ],
+                        },
+                    },
+                },
+            )
+        if request.url.host == "api.smartess.example.test":
+            flow_requests.append(request)
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "brand": 0,
+                        "status": 4,
+                        "pv_status": [{"par": "pv_output_power", "val": "0.0000", "unit": "kW"}],
+                        "gd_status": [{"par": "grid_active_power", "val": "0.0", "unit": "V"}],
+                        "bc_status": [
+                            {
+                                "par": "load_active_power",
+                                "val": "0.3420",
+                                "unit": "kW",
+                                "status": -1,
+                            }
+                        ],
+                    },
+                },
+            )
+        raise AssertionError(f"unexpected action {action}")
+
+    provider = _make_provider(handler, smartess_auth_url="https://auth.example.test/authSource")
+    session = await provider.authenticate(dict(_credentials()))
+    snapshot = await provider.fetch_latest(session, DEVICE)
+
+    assert len(flow_requests) == 1
+    request = flow_requests[0]
+    assert request.url.path == ENERGY_FLOW_PATH
+    assert request.headers["token"] == "tok-live"
+    assert request.headers["sign"] == build_microservice_signature(ENERGY_FLOW_PATH, "sec-live")
+    assert request.url.params["devcode"] == "DC-TEST-1"
+    assert snapshot.load_watts == pytest.approx(342.0)
+    assert snapshot.load_percent == pytest.approx(10.0)
+    assert snapshot.grid_voltage == 0.0
+    assert snapshot.pv_watts == 0.0
+    assert snapshot.battery_voltage == 26.3
+    assert snapshot.battery_current == -12.0
+    assert snapshot.battery_power == pytest.approx(-315.6)
+    assert snapshot.mode is InverterMode.BATTERY
+    assert snapshot.raw_payload["energy_flow_skipped"] is False
+    energy_flow = snapshot.raw_payload["energy_flow"]
+    assert isinstance(energy_flow, dict)
+    assert energy_flow["bc_status"][0]["par"] == "load_active_power"
+    serialized = json.dumps(snapshot.raw_payload)
+    for secret_value in ("tok-live", "sec-live"):
+        assert secret_value not in serialized
 
 
 async def test_fetch_latest_skips_disabled_energy_flow_action_without_invalidating_session() -> (
