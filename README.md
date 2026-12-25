@@ -137,7 +137,7 @@ docker compose ps        # wait until postgres, backend, and frontend are "healt
 - Dashboard: <http://localhost:5173> (or `${FRONTEND_PORT}`). Nginx serves the built SPA and proxies `/api/*` to `http://backend:8000` on the Compose network, so no CORS setup is needed.
 - API: <http://127.0.0.1:8000> (or `${BACKEND_PORT}`), with docs at `/docs` outside production.
 - The backend logs the Alembic upgrade, startup, and background poller events as JSON: `docker compose logs -f backend`.
-- `POLLING_ENABLED` defaults to `true` in Compose (`${POLLING_ENABLED:-true}`), so every active device is polled every `POLL_INTERVAL_SECONDS` (default `60`). `mock` devices use the deterministic simulator; `smartess` devices call the real SmartESS cloud API using the credentials in the backend environment.
+- `POLLING_ENABLED` defaults to `true` in Compose (`${POLLING_ENABLED:-true}`), so every active device is polled every `POLL_INTERVAL_SECONDS` (default `30`). `mock` devices use the deterministic simulator; `smartess` devices call the real SmartESS cloud API using the credentials in the backend environment.
 - Register a SmartESS inverter from the dashboard: **+ Add Device** -> Provider `smartess` -> enter the composed identifier (for example `pn=...|sn=...|dc=...|addr=1`) or a serial/PN/devcode when `SMARTESS_PN`, `SMARTESS_SN`, `SMARTESS_DEVCODE` are set in `.env`. Credentials are read from the backend `.env` (`SMARTESS_USERNAME`, `SMARTESS_PASSWORD`), never entered in the browser.
 - If SmartESS credentials are missing or vendor requests fail, each affected device poll is logged as a structured warning while the poller keeps running and other devices (including mock ones) continue to be polled.
 - Stop with `docker compose down`; add `-v` to also delete the `volt-pulse-postgres-data` volume.
@@ -424,7 +424,7 @@ curl -X POST http://127.0.0.1:8000/api/v1/devices \
 
 ### Optional background poller
 
-Set `POLLING_ENABLED=true` to start `BackgroundPoller` from the FastAPI lifespan. It runs as a single `asyncio.Task` that polls every `is_active=True` device every `POLL_INTERVAL_SECONDS` (minimum `5`), using each device's registered provider and a separate database session per device. For `"smartess"` devices it forwards the backend's SmartESS credentials; provider or database errors are logged as structured warnings (per device) and do not stop the loop or skip remaining devices, so a missing vendor credential never blocks mock devices. After both successful and failed polls each device is checked by the telemetry watchdog (`TELEMETRY_STALE_SECONDS`), which emits at most one `telemetry_stale` event until samples resume and then a single `telemetry_recovered` event. Shutdown cancels and awaits the task cleanly before disposing the database engine. The local default is `false`; Docker Compose defaults it to `true` so a `docker compose up -d --build` stack continuously polls registered devices.
+Set `POLLING_ENABLED=true` to start `BackgroundPoller` from the FastAPI lifespan. It runs as a single `asyncio.Task` that polls every `is_active=True` device every `POLL_INTERVAL_SECONDS` (default `30`, minimum `5`), using each device's registered provider and a separate database session per device. For `"smartess"` devices it forwards the backend's SmartESS credentials; repeated polls that return the same `last_data.gts` marker with unchanged normalized telemetry are treated as successful live polls without inserting duplicate samples or advancing SoC integration, while a changed value (such as energy-flow `load_watts`) or a missing/new `gts` still ingests normally. Provider or database errors are logged as structured warnings (per device) and do not stop the loop or skip remaining devices, so a missing vendor credential never blocks mock devices. After both successful and failed polls each device is checked by the telemetry watchdog (`TELEMETRY_STALE_SECONDS`), which emits at most one `telemetry_stale` event until samples resume and then a single `telemetry_recovered` event. Shutdown cancels and awaits the task cleanly before disposing the database engine. The local default is `false`; Docker Compose defaults it to `true` so a `docker compose up -d --build` stack continuously polls registered devices.
 
 ## SmartESS provider and reconnaissance probe
 
@@ -584,7 +584,7 @@ Settings are loaded by `pydantic-settings` from process environment variables, t
 | `FRONTEND_PORT` | `5173` | Compose host port for the Nginx dashboard container |
 | `DB_ECHO` | `false` | Optional SQLAlchemy SQL echo toggle |
 | `POLLING_ENABLED` | `false` (Compose: `true`) | Start the background poller in the FastAPI lifespan when `true` |
-| `POLL_INTERVAL_SECONDS` | `60` | Poll interval in seconds; must be `>= 5` |
+| `POLL_INTERVAL_SECONDS` | `30` | Poll interval in seconds; must be `>= 5` |
 | `LOW_BATTERY_SOC_THRESHOLD` | `20.0` | Legacy single SoC threshold percentage (`0..100`) for service-level defaults; app alerts use `ALERT_SOC_THRESHOLDS` |
 | `MAX_SOC_GAP_SECONDS` | `1800` | Gap longer than this re-anchors SoC from OCV instead of Coulomb counting |
 | `TELEMETRY_STALE_SECONDS` | `900` | Emit one `telemetry_stale` alert after this many seconds without a new sample; `0` disables the watchdog |

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation
 from typing import Any, cast
 from uuid import UUID
 
@@ -242,6 +244,29 @@ class TelemetryService:
         previous_sample = await self._load_latest_sample(session, device.id)
         previous_state = _soc_state_from_sample(previous_sample)
         domain_profile = domain_profile_from_orm(device.battery_profile)
+        if (
+            previous_sample is not None
+            and previous_state is not None
+            and _is_duplicate_smartess_snapshot(previous_sample, snapshot)
+        ):
+            logger.debug(
+                "Skipping duplicate SmartESS telemetry snapshot",
+                extra={
+                    "event": "telemetry.duplicate_skipped",
+                    "device_id": str(device.id),
+                    "provider": snapshot.provider,
+                },
+            )
+            return IngestionResult(
+                sample=previous_sample,
+                events=[],
+                runtime_hours=estimate_runtime_for_sample(previous_sample, device.battery_profile),
+                soc_state=previous_state,
+                resolved_profile=SoCEngine.resolve_profile(
+                    domain_profile,
+                    previous_sample.battery_voltage,
+                ),
+            )
         snapshot_timestamp = _normalize_sample_timestamp(snapshot.timestamp)
         previous_timestamp = (
             _normalize_sample_timestamp(previous_sample.timestamp)
@@ -737,6 +762,107 @@ def _normalize_sample_timestamp(timestamp: datetime) -> datetime:
     if timestamp.tzinfo is None or timestamp.utcoffset() is None:
         return timestamp.replace(tzinfo=UTC)
     return timestamp.astimezone(UTC)
+
+
+_TELEMETRY_COMPARE_FIELDS = (
+    "grid_voltage",
+    "grid_frequency",
+    "load_watts",
+    "load_percent",
+    "pv_voltage",
+    "pv_watts",
+    "battery_voltage",
+    "battery_current",
+    "battery_power",
+    "raw_soc",
+    "temperature",
+)
+
+
+def _canonical_gts(value: object) -> str | None:
+    """Canonicalize a SmartESS ``gts`` marker for equality checks only.
+
+    SmartESS reports ``gts`` with a multi-hour offset from UTC and as either a
+    numeric millisecond timestamp or an ISO string depending on the endpoint.
+    It is never compared against wall-clock time; canonicalizing numeric forms
+    lets equivalent values match across payload variants.
+    """
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            return None
+        value = Decimal(str(value))
+    elif isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            return None
+        try:
+            value = Decimal(stripped)
+        except (InvalidOperation, ValueError):
+            return stripped
+    else:
+        return None
+    if not value.is_finite():
+        return None
+    if value == value.to_integral_value():
+        return str(int(value))
+    return format(value.normalize(), "f")
+
+
+def _smartess_gts(raw_payload: Mapping[str, Any] | None) -> str | None:
+    if not isinstance(raw_payload, Mapping):
+        return None
+    last_data = raw_payload.get("last_data")
+    if not isinstance(last_data, Mapping):
+        return None
+    value = last_data.get("gts")
+    if value is None:
+        for key, candidate in last_data.items():
+            if isinstance(key, str) and key.lower() == "gts":
+                value = candidate
+                break
+    return _canonical_gts(value)
+
+
+def _scalar_values_equal(left: object, right: object) -> bool:
+    if left is None or right is None:
+        return left is right
+    if isinstance(left, bool) or isinstance(right, bool):
+        return bool(left) == bool(right)
+    try:
+        return math.isclose(float(left), float(right), rel_tol=1e-9, abs_tol=1e-9)
+    except (TypeError, ValueError):
+        return left == right
+
+
+def _is_duplicate_smartess_snapshot(
+    previous_sample: TelemetrySample,
+    snapshot: TelemetrySnapshot,
+) -> bool:
+    """Return whether a SmartESS poll repeats the stored sample unchanged.
+
+    Only an equal ``last_data.gts`` marker combined with unchanged normalized
+    telemetry values is suppressed. Missing or malformed markers always ingest
+    normally, and the marker's timezone offset is irrelevant to freshness and
+    watchdog checks.
+    """
+    if snapshot.provider.strip().lower() != "smartess":
+        return False
+    previous_gts = _smartess_gts(previous_sample.raw_payload)
+    current_gts = _smartess_gts(snapshot.raw_payload)
+    if previous_gts is None or current_gts is None or previous_gts != current_gts:
+        return False
+    if bool(previous_sample.is_online) != snapshot.is_online:
+        return False
+    if str(previous_sample.mode).lower() != snapshot.mode.value:
+        return False
+    return all(
+        _scalar_values_equal(getattr(previous_sample, field), getattr(snapshot, field))
+        for field in _TELEMETRY_COMPARE_FIELDS
+    )
 
 
 def _snapshot_from_sample(

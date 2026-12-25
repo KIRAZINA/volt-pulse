@@ -150,6 +150,8 @@ const en = {
   'overview.systemStatus.poweredByGridDetail': 'Home is supplied by grid power',
   'overview.systemStatus.noRecentData': 'No recent data',
   'overview.systemStatus.noRecentDataDetail': 'Waiting for a fresh telemetry sample',
+  'overview.systemStatus.smartessFreshness':
+    'SmartESS cloud telemetry updates roughly every 5 minutes.',
   'overview.powerStatus.title': 'Power Status',
   'overview.powerStatus.aria': 'Battery and grid power status',
   'kpi.battery': 'Battery',
@@ -682,6 +684,8 @@ const uk: Record<MessageKey, string> = {
   'overview.systemStatus.poweredByGridDetail': 'Живлення вдома здійснюється від мережі',
   'overview.systemStatus.noRecentData': 'Немає свіжих даних',
   'overview.systemStatus.noRecentDataDetail': 'Очікування нового зразка телеметрії',
+  'overview.systemStatus.smartessFreshness':
+    'Хмарна телеметрія SmartESS оновлюється приблизно кожні 5 хвилин.',
   'overview.powerStatus.title': 'Стан живлення',
   'overview.powerStatus.aria': 'Стан батареї та мережі',
   'kpi.battery': 'Батарея',

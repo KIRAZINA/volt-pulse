@@ -32,7 +32,7 @@ class BackgroundPoller:
         *,
         session_factory: async_sessionmaker[AsyncSession],
         registry: ProviderRegistry,
-        interval_seconds: float = 60.0,
+        interval_seconds: float = 30.0,
         service: TelemetryService | None = None,
         smartess_credentials: Mapping[str, Any] | None = None,
     ) -> None:

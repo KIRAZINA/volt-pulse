@@ -26,6 +26,7 @@ export interface SystemStatusCardProps {
   batteryCurrent?: number | null
   batteryPower?: number | null
   timestamp?: string | null
+  provider?: string | null
 }
 
 function isFiniteNumber(value: number | null | undefined): value is number {
@@ -51,8 +52,10 @@ export function SystemStatusCard({
   batteryCurrent,
   batteryPower,
   timestamp,
+  provider,
 }: SystemStatusCardProps) {
   const { t, locale } = useI18n()
+  const isSmartEss = provider?.trim().toLowerCase() === 'smartess'
   const data = sample ?? latest?.sample
   const hasAnyInput =
     data !== undefined ||
@@ -155,6 +158,11 @@ export function SystemStatusCard({
             <span className="reading-caption">{t('kpi.gridLoad.gridVoltage')}</span>
           </div>
         </div>
+        {isSmartEss ? (
+          <p className="system-status-freshness">
+            {t('overview.systemStatus.smartessFreshness')}
+          </p>
+        ) : null}
       </div>
     </article>
   )

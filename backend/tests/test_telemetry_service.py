@@ -27,12 +27,15 @@ def _make_snapshot(
     current: float = -10.0,
     mode: InverterMode = InverterMode.GRID,
     raw_payload: dict[str, object] | None = None,
+    provider: str = "mock",
+    load_watts: float | None = None,
 ) -> TelemetrySnapshot:
     return TelemetrySnapshot(
         device_id="test-device-001",
-        provider="mock",
+        provider=provider,
         timestamp=timestamp,
         is_online=True,
+        load_watts=load_watts,
         battery_voltage=voltage,
         battery_current=current,
         mode=mode,
@@ -893,6 +896,317 @@ async def test_poll_device_dispatches_events_with_notifier() -> None:
     assert second.succeeded is True
     assert [event.event_type for event in second.events] == ["grid_lost"]
     assert notifier.events == [("Test Inverter", "grid_lost")]
+
+
+async def test_smartess_identical_gts_skips_duplicate_sample() -> None:
+    db = FakeDatabase()
+    session = db.new_session()
+    device = await _create_device(session, provider="smartess")
+    service = TelemetryService()
+
+    first = await service.ingest_snapshot(
+        session,
+        device,
+        _make_snapshot(
+            timestamp=BASE_TIME,
+            provider="smartess",
+            raw_payload={"source": "smartess", "last_data": {"gts": 1798018735052}},
+        ),
+    )
+    duplicate = await service.ingest_snapshot(
+        session,
+        device,
+        _make_snapshot(
+            timestamp=BASE_TIME + timedelta(seconds=30),
+            provider="smartess",
+            raw_payload={"source": "smartess", "last_data": {"gts": "1798018735052"}},
+        ),
+    )
+
+    assert len(db.state.telemetry_samples) == 1
+    assert duplicate.sample.id == first.sample.id
+    assert duplicate.sample.timestamp == BASE_TIME
+    assert duplicate.sample.calc_soc == pytest.approx(first.sample.calc_soc)
+    assert duplicate.soc_state.soc_percent == pytest.approx(first.soc_state.soc_percent)
+    assert duplicate.soc_state.method == first.soc_state.method
+    assert duplicate.events == []
+    assert db.state.device_events == []
+
+
+async def test_smartess_same_gts_with_changed_values_inserts_sample() -> None:
+    db = FakeDatabase()
+    session = db.new_session()
+    device = await _create_device(session, provider="smartess")
+    service = TelemetryService()
+    payload = {"source": "smartess", "last_data": {"gts": "2025-02-01T06:00:00Z"}}
+
+    first = await service.ingest_snapshot(
+        session,
+        device,
+        _make_snapshot(
+            timestamp=BASE_TIME,
+            provider="smartess",
+            load_watts=300.0,
+            raw_payload=payload,
+        ),
+    )
+    changed = await service.ingest_snapshot(
+        session,
+        device,
+        _make_snapshot(
+            timestamp=BASE_TIME + timedelta(seconds=30),
+            provider="smartess",
+            load_watts=450.0,
+            raw_payload=payload,
+        ),
+    )
+
+    assert len(db.state.telemetry_samples) == 2
+    assert changed.sample.id != first.sample.id
+    assert changed.sample.timestamp == BASE_TIME + timedelta(seconds=30)
+    assert changed.sample.load_watts == pytest.approx(450.0)
+    assert changed.events == []
+
+
+async def test_smartess_new_gts_inserts_and_preserves_coulomb_counting_dt() -> None:
+    db = FakeDatabase()
+    session = db.new_session()
+    device = await _create_device(session, provider="smartess")
+    service = TelemetryService()
+
+    first = await service.ingest_snapshot(
+        session,
+        device,
+        _make_snapshot(
+            timestamp=BASE_TIME,
+            provider="smartess",
+            voltage=12.05,
+            current=-10.0,
+            raw_payload={"source": "smartess", "last_data": {"gts": 1000}},
+        ),
+    )
+    assert first.sample.calc_soc == pytest.approx(65.0)
+
+    duplicate = await service.ingest_snapshot(
+        session,
+        device,
+        _make_snapshot(
+            timestamp=BASE_TIME + timedelta(minutes=2),
+            provider="smartess",
+            voltage=12.05,
+            current=-10.0,
+            raw_payload={"source": "smartess", "last_data": {"gts": 1000}},
+        ),
+    )
+    assert duplicate.sample.id == first.sample.id
+    assert len(db.state.telemetry_samples) == 1
+
+    fresh = await service.ingest_snapshot(
+        session,
+        device,
+        _make_snapshot(
+            timestamp=BASE_TIME + timedelta(minutes=5),
+            provider="smartess",
+            voltage=12.0,
+            current=-10.0,
+            raw_payload={"source": "smartess", "last_data": {"gts": 2000}},
+        ),
+    )
+
+    assert len(db.state.telemetry_samples) == 2
+    assert fresh.sample.id != first.sample.id
+    assert fresh.sample.timestamp == BASE_TIME + timedelta(minutes=5)
+    # dt is measured from the last stored sample (BASE_TIME), not the skipped poll.
+    assert fresh.sample.calc_soc == pytest.approx(65.0 - (10.0 * (300.0 / 3600.0)))
+    assert fresh.soc_state.method == "coulomb"
+
+
+async def test_smartess_missing_gts_inserts_normally() -> None:
+    db = FakeDatabase()
+    session = db.new_session()
+    device = await _create_device(session, provider="smartess")
+    service = TelemetryService()
+
+    await service.ingest_snapshot(
+        session,
+        device,
+        _make_snapshot(
+            timestamp=BASE_TIME,
+            provider="smartess",
+            raw_payload={"source": "smartess", "last_data": {"gts": "2025-02-01T06:00:00Z"}},
+        ),
+    )
+    missing_after_gts = await service.ingest_snapshot(
+        session,
+        device,
+        _make_snapshot(
+            timestamp=BASE_TIME + timedelta(seconds=30),
+            provider="smartess",
+            raw_payload={"source": "smartess", "last_data": {}},
+        ),
+    )
+    missing_again = await service.ingest_snapshot(
+        session,
+        device,
+        _make_snapshot(
+            timestamp=BASE_TIME + timedelta(seconds=60),
+            provider="smartess",
+            raw_payload={"source": "smartess"},
+        ),
+    )
+
+    assert len(db.state.telemetry_samples) == 3
+    assert missing_after_gts.sample.timestamp == BASE_TIME + timedelta(seconds=30)
+    assert missing_again.sample.timestamp == BASE_TIME + timedelta(seconds=60)
+
+
+async def test_duplicate_smartess_poll_succeeds_and_stays_live() -> None:
+    db = FakeDatabase()
+    session = db.new_session()
+    device = await _create_device(session, provider="smartess")
+    payload = {"source": "smartess", "last_data": {"gts": "2025-02-01T06:00:00Z"}}
+    snapshots = [
+        _make_snapshot(timestamp=BASE_TIME, provider="smartess", raw_payload=payload),
+        _make_snapshot(
+            timestamp=BASE_TIME + timedelta(seconds=30),
+            provider="smartess",
+            raw_payload=payload,
+        ),
+    ]
+
+    class _SmartEssSequenceProvider(BaseInverterProvider):
+        name = "smartess"
+
+        async def authenticate(self, credentials: dict[str, object]) -> object:
+            return object()
+
+        async def list_devices(self, session: object) -> list[object]:
+            return []
+
+        async def fetch_latest(self, session: object, device: object) -> TelemetrySnapshot:
+            return snapshots.pop(0)
+
+    registry = ProviderRegistry()
+    registry.register("smartess", _SmartEssSequenceProvider)
+    now = BASE_TIME + timedelta(seconds=30)
+    service = TelemetryService(clock=lambda: now)
+
+    first = await service.poll_device(session, device, registry)
+    second = await service.poll_device(session, device, registry)
+
+    assert first.succeeded is True
+    assert second.succeeded is True
+    assert second.error is None
+    assert second.sample is not None
+    assert second.sample.id == first.sample.id
+    assert second.events == []
+    assert len(db.state.telemetry_samples) == 1
+    assert await service.check_telemetry_watchdog(session, device) == []
+
+
+async def test_duplicate_smartess_snapshot_preserves_stale_state_until_new_gts() -> None:
+    db = FakeDatabase()
+    session = db.new_session()
+    device = await _create_device(session, provider="smartess")
+    now = [BASE_TIME]
+    service = TelemetryService(
+        telemetry_stale_seconds=900.0,
+        clock=lambda: now[0],
+    )
+
+    first = await service.ingest_snapshot(
+        session,
+        device,
+        _make_snapshot(
+            timestamp=BASE_TIME,
+            provider="smartess",
+            voltage=12.8,
+            current=0.0,
+            raw_payload={"source": "smartess", "last_data": {"gts": 1000}},
+        ),
+    )
+
+    now[0] = BASE_TIME + timedelta(seconds=1200)
+    stale_events = await service.check_telemetry_watchdog(session, device)
+    assert [event.event_type for event in stale_events] == ["telemetry_stale"]
+
+    duplicate = await service.ingest_snapshot(
+        session,
+        device,
+        _make_snapshot(
+            timestamp=now[0],
+            provider="smartess",
+            voltage=12.8,
+            current=0.0,
+            raw_payload={"source": "smartess", "last_data": {"gts": 1000}},
+        ),
+    )
+    assert duplicate.sample.id == first.sample.id
+    assert duplicate.events == []
+    assert await service.check_telemetry_watchdog(session, device) == []
+    assert [event.event_type for event in db.state.device_events] == ["telemetry_stale"]
+
+    now[0] = BASE_TIME + timedelta(seconds=1500)
+    recovered = await service.ingest_snapshot(
+        session,
+        device,
+        _make_snapshot(
+            timestamp=now[0],
+            provider="smartess",
+            voltage=12.8,
+            current=0.0,
+            raw_payload={"source": "smartess", "last_data": {"gts": 2000}},
+        ),
+    )
+    assert [event.event_type for event in recovered.events] == ["telemetry_recovered"]
+    assert len(db.state.telemetry_samples) == 2
+
+
+async def test_smartess_gts_offset_is_not_treated_as_stale_or_outage() -> None:
+    db = FakeDatabase()
+    session = db.new_session()
+    device = await _create_device(session, provider="smartess")
+    service = TelemetryService(
+        telemetry_stale_seconds=900.0,
+        clock=lambda: BASE_TIME + timedelta(seconds=60),
+    )
+
+    # SmartESS gts is ~6 hours behind UTC; it must not drive sample freshness.
+    result = await service.ingest_snapshot(
+        session,
+        device,
+        _make_snapshot(
+            timestamp=BASE_TIME,
+            provider="smartess",
+            voltage=12.8,
+            current=0.0,
+            raw_payload={"source": "smartess", "last_data": {"gts": "2025-02-01T06:00:00Z"}},
+        ),
+    )
+
+    assert result.sample.timestamp == BASE_TIME
+    assert (
+        await service.check_telemetry_watchdog(
+            session,
+            device,
+            now=BASE_TIME + timedelta(seconds=60),
+        )
+        == []
+    )
+    assert (
+        await service.check_telemetry_watchdog(
+            session,
+            device,
+            now=BASE_TIME + timedelta(seconds=899),
+        )
+        == []
+    )
+    stale = await service.check_telemetry_watchdog(
+        session,
+        device,
+        now=BASE_TIME + timedelta(seconds=900),
+    )
+    assert [event.event_type for event in stale] == ["telemetry_stale"]
 
 
 async def test_status_snapshot_includes_charge_eta(

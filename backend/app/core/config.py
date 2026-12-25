@@ -155,7 +155,7 @@ class Settings(BaseSettings):
     api_token: str | None = Field(default=None, alias="API_TOKEN")
     db_echo: bool = False
     polling_enabled: bool = False
-    poll_interval_seconds: int = Field(default=60, ge=5)
+    poll_interval_seconds: int = Field(default=30, ge=5)
     low_battery_soc_threshold: float = Field(default=20.0, ge=0.0, le=100.0)
     max_soc_gap_seconds: int = 1800
     telemetry_stale_seconds: int = Field(default=900, ge=0)

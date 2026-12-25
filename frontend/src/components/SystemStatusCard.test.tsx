@@ -29,10 +29,10 @@ function makeSample(overrides: Partial<TelemetrySample> = {}): TelemetrySample {
   }
 }
 
-function render(latest?: LatestTelemetryResponse): string {
+function render(latest?: LatestTelemetryResponse, provider?: string | null): string {
   return renderToStaticMarkup(
     <I18nProvider>
-      <SystemStatusCard latest={latest} />
+      <SystemStatusCard latest={latest} provider={provider} />
     </I18nProvider>,
   )
 }
@@ -105,5 +105,24 @@ describe('SystemStatusCard', () => {
 
     const noData = render()
     expect(noData).toContain('Немає свіжих даних')
+  })
+
+  it('shows the SmartESS freshness note only for SmartESS devices', () => {
+    vi.stubGlobal('navigator', { language: 'en-US', languages: ['en-US'] })
+    const smartess = render(latestWith(), 'smartess')
+    expect(smartess).toContain('system-status-freshness')
+    expect(smartess).toContain('SmartESS cloud telemetry updates roughly every 5 minutes.')
+
+    const mock = render(latestWith(), 'mock')
+    expect(mock).not.toContain('system-status-freshness')
+    expect(mock).not.toContain('SmartESS cloud telemetry')
+  })
+
+  it('localizes the SmartESS freshness note in Ukrainian', () => {
+    vi.stubGlobal('navigator', { language: 'uk-UA', languages: ['uk-UA'] })
+    const markup = render(latestWith(), 'smartess')
+    expect(markup).toContain(
+      'Хмарна телеметрія SmartESS оновлюється приблизно кожні 5 хвилин.',
+    )
   })
 })

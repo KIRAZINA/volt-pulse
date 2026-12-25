@@ -3286,6 +3286,13 @@ code {
   font-size: 1.45rem;
 }
 
+.system-status-freshness {
+  margin: 0;
+  font-size: 0.74rem;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
 .consumption-head {
   display: flex;
   align-items: flex-start;

@@ -10,6 +10,7 @@ import { SystemStatusCard } from '../SystemStatusCard'
 
 interface OverviewPageProps {
   latest: LatestTelemetryResponse
+  provider?: string | null
   events: DeviceEvent[]
   eventsError: string | null
   onRetry: () => void
@@ -20,6 +21,7 @@ interface OverviewPageProps {
 
 export function OverviewPage({
   latest,
+  provider,
   events,
   eventsError,
   onRetry,
@@ -68,7 +70,7 @@ export function OverviewPage({
           pvWatts={latest.sample.pv_watts}
           mode={latest.sample.mode}
         />
-        <SystemStatusCard latest={latest} />
+        <SystemStatusCard latest={latest} provider={provider} />
       </div>
 
       <PowerStatus latest={latest} />

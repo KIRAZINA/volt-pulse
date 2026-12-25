@@ -1092,6 +1092,7 @@ function AppInner() {
       return (
         <OverviewPage
           latest={latest}
+          provider={selectedDevice.provider}
           events={events}
           eventsError={eventsError}
           onRetry={handleRetryDeviceData}

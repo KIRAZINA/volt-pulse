@@ -29,7 +29,7 @@ services:
       PROVIDER_SECRET_KEY: ${PROVIDER_SECRET_KEY:-replace-with-a-long-random-secret}
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-volt_pulse}:${POSTGRES_PASSWORD:-volt_pulse_dev_password}@postgres:5432/${POSTGRES_DB:-volt_pulse}
       POLLING_ENABLED: ${POLLING_ENABLED:-true}
-      POLL_INTERVAL_SECONDS: ${POLL_INTERVAL_SECONDS:-60}
+      POLL_INTERVAL_SECONDS: ${POLL_INTERVAL_SECONDS:-30}
       LOW_BATTERY_SOC_THRESHOLD: ${LOW_BATTERY_SOC_THRESHOLD:-20.0}
       MAX_SOC_GAP_SECONDS: ${MAX_SOC_GAP_SECONDS:-1800}
       SMARTESS_BASE_URL: ${SMARTESS_BASE_URL:-https://web.dessmonitor.com/public/}

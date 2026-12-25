@@ -248,6 +248,13 @@ def test_render_blueprint_declares_required_env_vars_and_probe() -> None:
         assert entries[key].get("sync") == "false", f"{key} must be set in the Render dashboard"
 
 
+def test_poll_interval_defaults_to_30_seconds() -> None:
+    assert Settings.model_fields["poll_interval_seconds"].default == 30
+    assert _env_example_values()["POLL_INTERVAL_SECONDS"] == "30"
+    compose_text = (REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    assert "POLL_INTERVAL_SECONDS: ${POLL_INTERVAL_SECONDS:-30}" in compose_text
+
+
 def test_smartess_config_defaults_and_env_example_do_not_drift() -> None:
     fields = Settings.model_fields
     env_example = _env_example_values()
