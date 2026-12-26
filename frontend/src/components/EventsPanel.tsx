@@ -11,7 +11,12 @@ import {
 } from 'lucide-react'
 
 import type { DeviceEvent } from '../api/types'
-import { eventTypeLabel, formatTimestamp, severityLabel } from '../lib/format'
+import {
+  eventDescription,
+  eventTypeLabel,
+  formatTimestamp,
+  severityLabel,
+} from '../lib/format'
 import { useI18n } from '../lib/i18nContext'
 
 const PREVIEW_EVENT_COUNT = 5
@@ -94,7 +99,7 @@ export function EventsPanel({ events, error, onRetry }: EventsPanelProps) {
                       {severityLabel(event.severity, locale)}
                     </span>
                   </div>
-                  <p className="event-message">{event.message}</p>
+                  <p className="event-message">{eventDescription(event, locale)}</p>
                   <div className="event-meta">
                     <code className="event-code">{event.event_type}</code>
                     <time dateTime={event.timestamp}>

@@ -53,6 +53,30 @@ const en = {
   'eventType.grid_restored': 'Grid Restored',
   'eventType.soc_calibrated': 'SoC Calibrated',
   'eventType.low_battery': 'Low Battery',
+  'eventType.battery_low': 'Low Battery',
+  'eventType.battery_critical': 'Critical Battery',
+  'eventType.telemetry_stale': 'Telemetry Stale',
+  'eventType.telemetry_recovered': 'Telemetry Recovered',
+  'eventType.high_discharge': 'High Discharge',
+  'eventMessage.grid_lost': 'Grid power lost; inverter switched to battery mode.',
+  'eventMessage.grid_restored': 'Grid power restored; inverter left battery mode.',
+  'eventMessage.low_battery': 'Battery state of charge is low.',
+  'eventMessage.low_battery.detail':
+    'Battery state of charge {soc}% is at or below the {threshold}% threshold.',
+  'eventMessage.battery_critical': 'Battery state of charge is critically low.',
+  'eventMessage.soc_calibrated': 'Battery state of charge calibrated.',
+  'eventMessage.soc_calibrated.full':
+    'Battery state of charge calibrated to {soc}% at full charge.',
+  'eventMessage.soc_calibrated.manual':
+    'Battery state of charge manually calibrated to {soc}%.',
+  'eventMessage.soc_calibrated.withNote': '{message} Note: {note}',
+  'eventMessage.telemetry_stale': 'No telemetry received from the device.',
+  'eventMessage.telemetry_stale.detail':
+    'No telemetry received from the device for {minutes} min.',
+  'eventMessage.telemetry_recovered': 'Telemetry has resumed.',
+  'eventMessage.high_discharge': 'High battery discharge current detected.',
+  'eventMessage.high_discharge.detail':
+    'High battery discharge: {amps} A sustained for {seconds} s.',
   'severity.info': 'Info',
   'severity.warning': 'Warning',
   'severity.critical': 'Critical',
@@ -592,6 +616,30 @@ const uk: Record<MessageKey, string> = {
   'eventType.grid_restored': 'Мережу відновлено',
   'eventType.soc_calibrated': 'SoC відкалібровано',
   'eventType.low_battery': 'Низький заряд',
+  'eventType.battery_low': 'Низький заряд',
+  'eventType.battery_critical': 'Критичний заряд',
+  'eventType.telemetry_stale': 'Немає телеметрії',
+  'eventType.telemetry_recovered': 'Телеметрію відновлено',
+  'eventType.high_discharge': 'Високий струм розряду',
+  'eventMessage.grid_lost': 'Інвертор перейшов на живлення від батареї.',
+  'eventMessage.grid_restored': 'Інвертор повернувся до режиму мережі.',
+  'eventMessage.low_battery': 'Низький заряд батареї.',
+  'eventMessage.low_battery.detail':
+    'Заряд батареї {soc}% на або нижче порогу {threshold}%.',
+  'eventMessage.battery_critical': 'Критично низький заряд батареї.',
+  'eventMessage.soc_calibrated': 'Заряд батареї відкалібровано.',
+  'eventMessage.soc_calibrated.full':
+    'Заряд батареї відкалібровано до {soc}% під час повного заряду.',
+  'eventMessage.soc_calibrated.manual':
+    'Заряд батареї відкалібровано вручну до {soc}%.',
+  'eventMessage.soc_calibrated.withNote': '{message} Примітка: {note}',
+  'eventMessage.telemetry_stale': 'Телеметрія від пристрою не надходить.',
+  'eventMessage.telemetry_stale.detail':
+    'Телеметрія від пристрою не надходила {minutes} хв.',
+  'eventMessage.telemetry_recovered': 'Телеметрія відновилася.',
+  'eventMessage.high_discharge': 'Виявлено високий струм розряду батареї.',
+  'eventMessage.high_discharge.detail':
+    'Високий струм розряду: {amps} А протягом {seconds} с.',
   'severity.info': 'Інфо',
   'severity.warning': 'Попередження',
   'severity.critical': 'Критично',

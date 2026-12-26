@@ -1,5 +1,6 @@
 import type {
   BatteryChemistry,
+  DeviceEvent,
   EventSeverity,
   InverterMode,
   SoCMethod,
@@ -176,7 +177,7 @@ export function chemistryLabel(chemistry: BatteryChemistry, locale: Locale = 'en
 }
 
 export function eventTypeLabel(eventType: string, locale: Locale = 'en'): string {
-  switch (eventType) {
+  switch (eventType.trim().toLowerCase()) {
     case 'grid_lost':
       return translate(locale, 'eventType.grid_lost')
     case 'grid_restored':
@@ -184,13 +185,114 @@ export function eventTypeLabel(eventType: string, locale: Locale = 'en'): string
     case 'soc_calibrated':
       return translate(locale, 'eventType.soc_calibrated')
     case 'low_battery':
+    case 'battery_low':
       return translate(locale, 'eventType.low_battery')
+    case 'battery_critical':
+      return translate(locale, 'eventType.battery_critical')
+    case 'telemetry_stale':
+      return translate(locale, 'eventType.telemetry_stale')
+    case 'telemetry_recovered':
+      return translate(locale, 'eventType.telemetry_recovered')
+    case 'high_discharge':
+      return translate(locale, 'eventType.high_discharge')
     default:
       return eventType
         .split('_')
         .filter(Boolean)
         .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
         .join(' ')
+  }
+}
+
+function metadataNumber(metadata: Record<string, unknown>, key: string): number | null {
+  const value = metadata[key]
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+function metadataString(metadata: Record<string, unknown>, key: string): string | null {
+  const value = metadata[key]
+  return typeof value === 'string' ? value : null
+}
+
+function formatSocValue(value: number, locale: Locale): string {
+  return formatNumber(value, Number.isInteger(value) ? 0 : 1, '—', locale)
+}
+
+/** Localize a known backend event message while preserving unknown raw messages. */
+export function eventDescription(event: DeviceEvent, locale: Locale = 'en'): string {
+  const eventType = event.event_type.trim().toLowerCase()
+  const metadata = event.metadata_json ?? {}
+  switch (eventType) {
+    case 'grid_lost':
+      return translate(locale, 'eventMessage.grid_lost')
+    case 'grid_restored':
+      return translate(locale, 'eventMessage.grid_restored')
+    case 'low_battery':
+    case 'battery_low':
+    case 'battery_critical': {
+      const soc = metadataNumber(metadata, 'calc_soc') ?? metadataNumber(metadata, 'soc_percent')
+      const threshold = metadataNumber(metadata, 'threshold')
+      if (soc !== null && threshold !== null) {
+        return translate(locale, 'eventMessage.low_battery.detail', {
+          soc: formatSocValue(soc, locale),
+          threshold: formatNumber(threshold, 1, '—', locale),
+        })
+      }
+      return translate(
+        locale,
+        eventType === 'battery_critical'
+          ? 'eventMessage.battery_critical'
+          : 'eventMessage.low_battery',
+      )
+    }
+    case 'soc_calibrated': {
+      const soc = metadataNumber(metadata, 'soc_percent')
+      const method = metadataString(metadata, 'method')
+      const note = metadataString(metadata, 'note')?.trim()
+      let description: string
+      if (method === 'manual_calibration' && soc !== null) {
+        description = translate(locale, 'eventMessage.soc_calibrated.manual', {
+          soc: formatSocValue(soc, locale),
+        })
+      } else if (soc !== null) {
+        description = translate(locale, 'eventMessage.soc_calibrated.full', {
+          soc: formatSocValue(soc, locale),
+        })
+      } else {
+        description = translate(locale, 'eventMessage.soc_calibrated')
+      }
+      if (note) {
+        return translate(locale, 'eventMessage.soc_calibrated.withNote', {
+          message: description,
+          note,
+        })
+      }
+      return description
+    }
+    case 'telemetry_stale': {
+      const age = metadataNumber(metadata, 'age_seconds')
+      if (age !== null) {
+        return translate(locale, 'eventMessage.telemetry_stale.detail', {
+          minutes: Math.max(Math.round(age / 60), 0),
+        })
+      }
+      return translate(locale, 'eventMessage.telemetry_stale')
+    }
+    case 'telemetry_recovered':
+      return translate(locale, 'eventMessage.telemetry_recovered')
+    case 'high_discharge': {
+      const current = metadataNumber(metadata, 'battery_current')
+      const duration = metadataNumber(metadata, 'duration_seconds')
+      if (current !== null && duration !== null) {
+        return translate(locale, 'eventMessage.high_discharge.detail', {
+          amps: formatNumber(Math.abs(current), 1, '—', locale),
+          seconds: Math.max(Math.round(duration), 0),
+        })
+      }
+      return translate(locale, 'eventMessage.high_discharge')
+    }
+    default:
+      return event.message.trim() ? event.message : event.event_type
   }
 }
 
