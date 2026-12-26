@@ -22,6 +22,7 @@ import httpx
 from app.core.config import Settings
 from app.core.locale import normalize_locale
 from app.core.logging import get_logger
+from app.core.time_display import format_display_datetime
 from app.domain.soc_engine import FULL_CHARGE_SOC_THRESHOLD
 from app.services.alerts import MuteState
 from app.services.notifications import TelegramNotifier, format_duration_compact
@@ -189,10 +190,6 @@ def _normalize_utc(value: datetime) -> datetime:
     if value.tzinfo is None or value.utcoffset() is None:
         return value.replace(tzinfo=UTC)
     return value.astimezone(UTC)
-
-
-def _format_utc(value: datetime) -> str:
-    return _normalize_utc(value).strftime("%Y-%m-%d %H:%M UTC")
 
 
 def format_status_message(
@@ -889,7 +886,9 @@ class TelegramBotCommandPoller:
                     return await self._send_text(strings["mute_status_off"])
                 return await self._send_text(
                     strings["mute_status_on"].format(
-                        until=_format_utc(until),
+                        until=format_display_datetime(
+                            until, locale, self._settings.display_timezone
+                        ),
                         remaining=format_duration_compact(remaining.total_seconds(), locale),
                     )
                 )
@@ -911,7 +910,7 @@ class TelegramBotCommandPoller:
         sent = await self._send_text(
             strings["muted_set"].format(
                 duration=format_duration_compact(float(seconds), locale),
-                until=_format_utc(until),
+                until=format_display_datetime(until, locale, self._settings.display_timezone),
             )
         )
         self._mute_state.mute_until_instant(until)

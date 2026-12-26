@@ -156,6 +156,7 @@ def _notifier(
     *,
     enabled_events: frozenset[str] | None = None,
     default_locale: str = "en",
+    display_timezone: str = "Europe/Kyiv",
     mute_state: MuteState | None = None,
 ) -> TelegramNotifier:
     return TelegramNotifier(
@@ -178,6 +179,7 @@ def _notifier(
         ),
         timeout_seconds=5.0,
         default_locale=default_locale,
+        display_timezone=display_timezone,
         transport=transport,
         mute_state=mute_state,
     )
@@ -201,7 +203,7 @@ async def test_telegram_notifier_posts_formatted_message() -> None:
     assert isinstance(text, str)
     assert "[WARNING] Grid Lost" in text
     assert "Test Inverter" in text
-    assert "2025-04-01 08:30:00 UTC" in text
+    assert "2025-04-01 11:30 EEST" in text
     assert "Grid power lost; inverter switched to battery mode." in text
 
 
@@ -324,7 +326,7 @@ def test_format_event_message_localizes_all_event_types() -> None:
     )
     assert grid_lost.startswith("[ПОПЕРЕДЖЕННЯ] Зникло світло")
     assert "Пристрій: Test Inverter" in grid_lost
-    assert "Час: 2025-04-01 08:30:00 UTC" in grid_lost
+    assert "Час: 1 квіт., 11:30 EEST" in grid_lost
     assert "Інвертор перейшов на живлення від батареї." in grid_lost
 
     grid_restored = format_event_message(
@@ -381,6 +383,26 @@ def test_format_event_message_localizes_all_event_types() -> None:
     )
     assert "100.0%" in format_event_message(device, calibrated_full, "uk")
     assert "100.0%" in format_event_message(device, calibrated_full, "en")
+
+
+def test_format_event_message_formats_winter_timestamp_in_configured_timezone() -> None:
+    device = _device()
+    event = _event(event_type="grid_lost", severity="warning")
+    event.timestamp = datetime(2026, 12, 25, 7, 47, tzinfo=UTC)
+
+    ukrainian = format_event_message(device, event, "uk", display_timezone="Europe/Kyiv")
+    assert "Час: 25 груд., 09:47 EET" in ukrainian
+
+    english = format_event_message(device, event, "en", display_timezone="Europe/Kyiv")
+    assert "Time: 2026-12-25 09:47 EET" in english
+
+    event.timestamp = datetime(2026, 7, 15, 6, 47, tzinfo=UTC)
+    assert "Time: 2026-07-15 09:47 EEST" in format_event_message(
+        device, event, "en", display_timezone="Europe/Kyiv"
+    )
+
+    new_york = format_event_message(device, event, "en", display_timezone="America/New_York")
+    assert "Time: 2026-07-15 02:47 EDT" in new_york
 
 
 def test_format_event_message_includes_restore_outage_and_soc() -> None:
@@ -549,6 +571,20 @@ async def test_telegram_notifier_uses_device_preferred_locale_for_background_ale
     assert "parse_mode" not in body
 
 
+async def test_telegram_notifier_uses_configured_display_timezone() -> None:
+    captured: list[httpx.Request] = []
+    notifier = _notifier(_transport(captured=captured), display_timezone="America/New_York")
+    event = _event(event_type="grid_lost")
+    event.timestamp = datetime(2026, 12, 25, 7, 47, tzinfo=UTC)
+
+    sent = await notifier.notify_event(_device(), event)
+
+    assert sent is True
+    text = json_body(captured[0])["text"]
+    assert isinstance(text, str)
+    assert "2026-12-25 02:47 EST" in text
+
+
 async def test_telegram_notifier_uses_default_locale_when_device_has_none() -> None:
     captured: list[httpx.Request] = []
     notifier = _notifier(_transport(captured=captured), default_locale="uk")
@@ -578,9 +614,11 @@ def test_alert_locale_setting_normalizes_values_and_reads_env(
             telegram_bot_token=SecretStr(TOKEN),
             telegram_chat_id=CHAT_ID,
             alert_locale=settings.alert_locale,
+            display_timezone="America/New_York",
         )
     )
     assert notifier is not None
+    assert notifier._display_timezone == "America/New_York"
 
 
 def test_build_telegram_notifier_returns_none_when_disabled_or_unconfigured() -> None:

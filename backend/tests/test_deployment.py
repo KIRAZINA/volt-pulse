@@ -218,6 +218,7 @@ def test_render_blueprint_declares_required_env_vars_and_probe() -> None:
         "TELEGRAM_ALERTS_ENABLED",
         "TELEGRAM_BOT_COMMANDS_ENABLED",
         "TELEGRAM_ALERT_LOCALE",
+        "DISPLAY_TIMEZONE",
         "POLLING_ENABLED",
     }
 
@@ -229,6 +230,7 @@ def test_render_blueprint_declares_required_env_vars_and_probe() -> None:
     assert entries["TELEGRAM_ALERTS_ENABLED"].get("value") == "true"
     assert entries["TELEGRAM_BOT_COMMANDS_ENABLED"].get("value") == "true"
     assert entries["TELEGRAM_ALERT_LOCALE"].get("value") == "uk"
+    assert entries["DISPLAY_TIMEZONE"].get("value") == "Europe/Kyiv"
     assert entries["POLLING_ENABLED"].get("value") == "true"
     for key in (
         "DATABASE_URL",
@@ -320,6 +322,23 @@ def test_smart_alert_settings_defaults_docs_and_validation() -> None:
         Settings(_env_file=None, alert_soc_thresholds="120")
     with pytest.raises(ValueError, match="greater than or equal to 0"):
         Settings(_env_file=None, alert_high_discharge_amps=-1.0)
+
+
+def test_display_timezone_defaults_docs_and_validation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert Settings(_env_file=None).display_timezone == "Europe/Kyiv"
+    assert _env_example_values()["DISPLAY_TIMEZONE"] == "Europe/Kyiv"
+    assert _render_env_entries()["DISPLAY_TIMEZONE"].get("value") == "Europe/Kyiv"
+    compose_text = (REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    assert "DISPLAY_TIMEZONE: ${DISPLAY_TIMEZONE:-Europe/Kyiv}" in compose_text
+
+    monkeypatch.setenv("DISPLAY_TIMEZONE", " America/New_York ")
+    assert Settings(_env_file=None).display_timezone == "America/New_York"
+
+    for invalid in ("", "   ", "Mars/Phobos"):
+        with pytest.raises(ValueError, match=r"Unknown display timezone|non-empty IANA"):
+            Settings(_env_file=None, display_timezone=invalid)
 
 
 def test_telegram_bot_commands_are_off_by_default_and_can_be_enabled(

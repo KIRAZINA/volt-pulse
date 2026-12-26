@@ -269,7 +269,7 @@ The local Docker Compose stack stays the default for development. To deploy for 
 
 ### Backend on Render
 
-The repository root contains `render.yaml`, which defines a free Docker web service with `rootDir: backend`, `healthCheckPath: /api/v1/health`, polling enabled, Telegram daily alerts enabled, and the Telegram bot commands enabled (`TELEGRAM_ALERT_LOCALE=uk` by default). Secrets are marked `sync: false` and must be entered in the Render dashboard:
+The repository root contains `render.yaml`, which defines a free Docker web service with `rootDir: backend`, `healthCheckPath: /api/v1/health`, polling enabled, Telegram daily alerts enabled, and the Telegram bot commands enabled (`TELEGRAM_ALERT_LOCALE=uk` and `DISPLAY_TIMEZONE=Europe/Kyiv` by default). Secrets are marked `sync: false` and must be entered in the Render dashboard:
 
 - `DATABASE_URL`: the Neon/Supabase connection string. `postgres://` and `postgresql://` are normalized to `postgresql+asyncpg://`. For hosted URLs, `sslmode` is translated to an asyncpg `ssl` connection argument and `channel_binding` is stripped safely; local Compose URLs on `postgres:5432` remain unchanged.
 - `PROVIDER_SECRET_KEY` (must not be the placeholder in production), `CORS_ORIGINS`, `API_TOKEN`, and the SmartESS credentials/identifiers (`SMARTESS_USERNAME`, `SMARTESS_PASSWORD`, `SMARTESS_COMPANY_KEY`, `SMARTESS_BASE_URL`, `SMARTESS_AUTH_URL`, `SMARTESS_API_BASE_URL`, `SMARTESS_DEVCODE`, `SMARTESS_DEVADDR`, `SMARTESS_PN`, `SMARTESS_SN`).
@@ -609,6 +609,7 @@ Settings are loaded by `pydantic-settings` from process environment variables, t
 | `TELEGRAM_ENABLED_EVENTS` | `grid_lost,grid_restored,low_battery,soc_calibrated,telemetry_stale,telemetry_recovered,high_discharge` | Comma-separated event types that trigger alerts; whitespace trimmed, blanks ignored |
 | `TELEGRAM_TIMEOUT_SECONDS` | `10` | Explicit `httpx` timeout for Telegram requests; must be `> 0` |
 | `TELEGRAM_ALERT_LOCALE` | `en` | Alert/chart locale (`en` or `uk`); unsupported values fall back to `en` |
+| `DISPLAY_TIMEZONE` | `Europe/Kyiv` | IANA timezone used to format Telegram alert and `/mute` timestamps (for example `EET`/`EEST`); validated on startup, invalid names fail fast. Database timestamps remain UTC |
 | `TELEGRAM_BOT_COMMANDS_ENABLED` | `false` (Render: `true`) | Enable Telegram bot command polling (`/status`, `/today`, `/yesterday`, `/charts`, `/mute`, `/help`) |
 | `TELEGRAM_BOT_POLL_INTERVAL_SECONDS` | `5` | Delay between Telegram bot `getUpdates` poll cycles; must be `> 0` |
 
@@ -631,6 +632,7 @@ Optional Telegram notifications are sent whenever `TelemetryService` emits an en
    TELEGRAM_ENABLED_EVENTS=grid_lost,grid_restored,low_battery,soc_calibrated,telemetry_stale,telemetry_recovered,high_discharge
    TELEGRAM_TIMEOUT_SECONDS=10
    TELEGRAM_ALERT_LOCALE=en
+   DISPLAY_TIMEZONE=Europe/Kyiv
    ```
 
 4. Verify without waiting for a real outage:
@@ -641,7 +643,7 @@ Optional Telegram notifications are sent whenever `TelemetryService` emits an en
 
    Returns `200 {"sent": true, "channel": "telegram"}` on success, `400` when alerting is disabled or missing the token/chat id, and `502` with a token-free detail when Telegram rejects the request.
 
-Messages are plain text (no Markdown parsing) with a severity tag, event label, device name, UTC timestamp, and the event message. `grid_restored` messages include the outage duration and current battery SoC; `telemetry_stale` reports how long telemetry has been missing; `high_discharge` reports the sustained discharge current and duration.
+Messages are plain text (no Markdown parsing) with a severity tag, event label, device name, local timestamp, and the event message. Timestamps are stored in the database as UTC and converted for display to `DISPLAY_TIMEZONE` with the active short zone label (for example `25 груд., 09:47 EET` in Ukrainian or `2026-12-25 09:47 EET` in English; summer dates show `EEST`). `grid_restored` messages include the outage duration and current battery SoC; `telemetry_stale` reports how long telemetry has been missing; `high_discharge` reports the sustained discharge current and duration.
 
 Smart alert state (per-device SoC threshold hysteresis, high-discharge timers, and stale/recovered edges) is encapsulated in `app/services/alerts.py`. It is process-local and best-effort: `DeviceEvent` rows remain the database source of truth, and a process restart simply re-arms edge detection. Quiet-mode `/mute` state is also in-memory and shared between the notifier and bot poller; it resets on restart. While muted, non-critical alerts (including `telemetry_stale`, `high_discharge`, `grid_restored`, and upper SoC thresholds) are suppressed, but critical alerts such as the lowest SoC threshold are still delivered.
 

@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from datetime import UTC
 from typing import Any, Protocol, runtime_checkable
 
 import httpx
@@ -18,6 +17,11 @@ import httpx
 from app.core.config import Settings
 from app.core.locale import DEFAULT_LOCALE, normalize_locale
 from app.core.logging import get_logger
+from app.core.time_display import (
+    DEFAULT_DISPLAY_TIMEZONE,
+    format_display_datetime,
+    parse_display_timezone,
+)
 from app.db.models import Device, DeviceEvent
 from app.domain.daily import DailyReport
 from app.services.alerts import MuteState
@@ -195,8 +199,14 @@ def _event_body(event: DeviceEvent, locale: str) -> str:
     return event.message
 
 
-def format_event_message(device: Device, event: DeviceEvent, locale: str | None = None) -> str:
-    """Render a concise plain-text alert for a device event."""
+def format_event_message(
+    device: Device,
+    event: DeviceEvent,
+    locale: str | None = None,
+    *,
+    display_timezone: str = DEFAULT_DISPLAY_TIMEZONE,
+) -> str:
+    """Render a concise plain-text alert with local-time timestamps."""
     resolved_locale = normalize_locale(locale)
     event_type = event.event_type.strip().lower()
     severity_key = str(event.severity).lower()
@@ -204,10 +214,7 @@ def format_event_message(device: Device, event: DeviceEvent, locale: str | None 
     event_label = _EVENT_TYPE_LABELS[resolved_locale].get(
         event_type, event.event_type.replace("_", " ").title()
     )
-    timestamp = event.timestamp
-    if timestamp.tzinfo is None or timestamp.utcoffset() is None:
-        timestamp = timestamp.replace(tzinfo=UTC)
-    timestamp_text = timestamp.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+    timestamp_text = format_display_datetime(event.timestamp, resolved_locale, display_timezone)
     labels = _FIELD_LABELS[resolved_locale]
     return (
         f"[{severity}] {event_label}\n"
@@ -349,6 +356,7 @@ class TelegramNotifier:
         enabled_events: frozenset[str] = DEFAULT_ENABLED_EVENTS,
         timeout_seconds: float = 10.0,
         default_locale: str = DEFAULT_LOCALE,
+        display_timezone: str = DEFAULT_DISPLAY_TIMEZONE,
         transport: httpx.AsyncBaseTransport | None = None,
         mute_state: MuteState | None = None,
     ) -> None:
@@ -364,6 +372,7 @@ class TelegramNotifier:
             item.strip().lower() for item in enabled_events if item.strip()
         )
         self._default_locale = normalize_locale(default_locale)
+        self._display_timezone = str(parse_display_timezone(display_timezone))
         self._timeout = httpx.Timeout(timeout_seconds)
         self._transport = transport
         self._mute_state = mute_state
@@ -405,7 +414,14 @@ class TelegramNotifier:
             )
             return False
         locale = normalize_locale(getattr(device, "preferred_locale", None) or self._default_locale)
-        return await self._send_message(format_event_message(device, event, locale))
+        return await self._send_message(
+            format_event_message(
+                device,
+                event,
+                locale,
+                display_timezone=self._display_timezone,
+            )
+        )
 
     async def send_test_message(self, locale: str | None = None) -> bool:
         """Send a localized connectivity check message."""
@@ -532,5 +548,6 @@ def build_telegram_notifier(
         enabled_events=settings.telegram_event_types(),
         timeout_seconds=settings.telegram_timeout_seconds,
         default_locale=settings.alert_locale,
+        display_timezone=settings.display_timezone,
         mute_state=mute_state,
     )

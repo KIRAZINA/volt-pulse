@@ -46,6 +46,8 @@ services:
         value: "true"
       - key: TELEGRAM_ALERT_LOCALE
         value: uk
+      - key: DISPLAY_TIMEZONE
+        value: Europe/Kyiv
       - key: POLLING_ENABLED
         value: "true"
       - key: TELEMETRY_STALE_SECONDS

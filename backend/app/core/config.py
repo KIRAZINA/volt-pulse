@@ -12,6 +12,7 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from sqlalchemy.engine import make_url
 
 from app.core.locale import normalize_locale
+from app.core.time_display import DEFAULT_DISPLAY_TIMEZONE, parse_display_timezone
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _BACKEND_ROOT = Path(__file__).resolve().parents[2]
@@ -190,6 +191,7 @@ class Settings(BaseSettings):
     telegram_timeout_seconds: float = Field(default=10.0, gt=0.0)
     telegram_bot_commands_enabled: bool = False
     telegram_bot_poll_interval_seconds: float = Field(default=5.0, gt=0.0)
+    display_timezone: str = Field(default=DEFAULT_DISPLAY_TIMEZONE, min_length=1)
     alert_locale: str = Field(
         default="en",
         validation_alias=AliasChoices("TELEGRAM_ALERT_LOCALE", "ALERT_LOCALE", "alert_locale"),
@@ -227,6 +229,15 @@ class Settings(BaseSettings):
     def _normalize_alert_locale(cls, value: object) -> object:
         if isinstance(value, str):
             return normalize_locale(value)
+        return value
+
+    @field_validator("display_timezone", mode="before")
+    @classmethod
+    def _validate_display_timezone(cls, value: object) -> object:
+        if isinstance(value, str):
+            cleaned = value.strip()
+            parse_display_timezone(cleaned)
+            return cleaned
         return value
 
     @field_validator("cors_origins", mode="before")

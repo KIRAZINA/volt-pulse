@@ -682,6 +682,7 @@ async def test_mute_command_sets_shows_and_clears_quiet_mode() -> None:
 
     await poller._handle_update(_update(2, CHAT_ID, "/mute 2h"))
     assert "muted for 2h" in notifier.texts[-1].lower()
+    assert "16:00 EET" in notifier.texts[-1]
     assert poller.mute_state.is_muted(now=now) is True
     assert poller.mute_state.mute_until == now + timedelta(hours=2)
 
